@@ -4263,10 +4263,23 @@ function PracticeListPage() {
   const [season, setSeason] = useState(currentSeason);
 
   const onTeam = (p) => !teamFilter || p.teamId === teamFilter;
-  const upcoming = state.practices.filter((p) => !p.reconciledAt && onTeam(p)).sort((a, b) => a.date.localeCompare(b.date));
+  // Same date, different time (e.g. two teams both practicing Dec 1) sorted
+  // on date string alone leaves them in whatever order they were created —
+  // break the tie by actual start time, unparsed/blank times sorting last.
+  const byDateThenTime = (dir) => (a, b) => {
+    const d = a.date.localeCompare(b.date);
+    if (d !== 0) return dir * d;
+    const at = parseClock(a.startTime);
+    const bt = parseClock(b.startTime);
+    if (at === null && bt === null) return 0;
+    if (at === null) return 1;
+    if (bt === null) return -1;
+    return dir * (at - bt);
+  };
+  const upcoming = state.practices.filter((p) => !p.reconciledAt && onTeam(p)).sort(byDateThenTime(1));
   const reconciled = state.practices
     .filter((p) => p.reconciledAt && onTeam(p) && seasonKey(p.date) === season)
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort(byDateThenTime(-1));
   const label = (p) => `${teamFilter ? "" : `${teamName(p.teamId) || "—"} · `}#${p.practiceNumber || "—"}`;
 
   return (
