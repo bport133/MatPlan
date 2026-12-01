@@ -4263,6 +4263,7 @@ function PracticeListPage() {
   const [season, setSeason] = useState(currentSeason);
 
   const onTeam = (p) => !teamFilter || p.teamId === teamFilter;
+  const colorOf = (teamId) => teamColor(state.teams.find((t) => t.id === teamId));
   // Same date, different time (e.g. two teams both practicing Dec 1) sorted
   // on date string alone leaves them in whatever order they were created —
   // break the tie by actual start time, unparsed/blank times sorting last.
@@ -4280,7 +4281,7 @@ function PracticeListPage() {
   const reconciled = state.practices
     .filter((p) => p.reconciledAt && onTeam(p) && seasonKey(p.date) === season)
     .sort(byDateThenTime(-1));
-  const label = (p) => `${teamFilter ? "" : `${teamName(p.teamId) || "—"} · `}#${p.practiceNumber || "—"}`;
+  const label = (p) => `#${p.practiceNumber || "—"}`;
 
   return (
     <div className="grid" style={{ gap: 20 }}>
@@ -4319,7 +4320,12 @@ function PracticeListPage() {
             <div key={p.id} className="row">
               <div className="pad row between click" style={{ flex: 1 }} onClick={() => go("practice", "detail", p.id)}>
                 <span className="sb">{fmtFull(p.date)}</span>
-                <span className="muted xs">{label(p)} · {p.rows.length} rows</span>
+                <span className="row gap2" style={{ alignItems: "center" }}>
+                  {!teamFilter && (
+                    <span className="pill" style={eventPillStyle(colorOf(p.teamId), "practice")}>{teamName(p.teamId) || "—"}</span>
+                  )}
+                  <span className="muted xs">{label(p)} · {p.rows.length} rows</span>
+                </span>
               </div>
               <div className="pad" style={{ paddingLeft: 0 }}>
                 <DeletePracticeButton practiceId={p.id} />
@@ -4339,7 +4345,13 @@ function PracticeListPage() {
           {reconciled.map((p) => (
             <div key={p.id} className="row">
               <div className="pad row between click" style={{ flex: 1 }} onClick={() => go("practice", "detail", p.id)}>
-                <span className="sb">{fmtFull(p.date)}<span className="muted xs"> · {label(p)}</span></span>
+                <span className="row gap2" style={{ alignItems: "center" }}>
+                  <span className="sb">{fmtFull(p.date)}</span>
+                  {!teamFilter && (
+                    <span className="pill" style={eventPillStyle(colorOf(p.teamId), "practice")}>{teamName(p.teamId) || "—"}</span>
+                  )}
+                  <span className="muted xs">{label(p)}</span>
+                </span>
                 <Pill label="Locked In" tone="emerald" icon={<LockIcon />} />
               </div>
               <div className="pad" style={{ paddingLeft: 0 }}>
