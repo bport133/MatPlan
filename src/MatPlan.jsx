@@ -4,7 +4,7 @@
  * Server actions/Prisma are replaced by a client store persisted with window.storage.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase, supabaseEnabled } from "./lib/supabaseClient.js";
 import { useAuth, InviteCoach } from "./Auth.jsx";
@@ -207,7 +207,7 @@ const CSS = `
   transition: border-color .15s, box-shadow .15s;
 }
 .inp:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(216,30,44,.18); }
-.mp textarea.inp { resize: vertical; min-height: 44px; }
+.mp textarea.inp { resize: none; overflow: hidden; min-height: 44px; }
 .mp select.inp { cursor: pointer; }
 .fld > span { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); display: block; margin-bottom: 4px; }
 .fld { display: block; }
@@ -1725,6 +1725,23 @@ function useTeamName() {
     const t = state.teams.find((x) => x.id === teamId);
     return t ? t.name : null;
   };
+}
+
+/**
+ * Grows a <textarea> to fit its content, no manual drag-to-resize needed —
+ * attach the returned ref to the textarea. Resets to "auto" before
+ * reading scrollHeight each time so deleting text shrinks it back down
+ * too, not just one-way growth.
+ */
+function useAutoGrow(value) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  return ref;
 }
 
 /* ============================== STORE ============================== */
@@ -4987,6 +5004,7 @@ function PracticeEditor({ practiceId }) {
   const [endTime, setEndTime] = useState(practice ? practice.endTime : "");
   const [practiceNumber, setPracticeNumber] = useState(practice && practice.practiceNumber != null ? String(practice.practiceNumber) : "");
   const [dayNotes, setDayNotes] = useState(practice ? practice.dayNotes || "" : "");
+  const dayNotesRef = useAutoGrow(dayNotes);
   const [duplicating, setDuplicating] = useState(false);
   const [dupDate, setDupDate] = useState(() => {
     if (!practice) return todayStr();
@@ -5159,7 +5177,7 @@ function PracticeEditor({ practiceId }) {
           </div>
           <div className="thead-wide" style={{ textAlign: "left" }}>
             {editable ? (
-              <textarea className="inp" value={dayNotes} onChange={(e) => setDayNotes(e.target.value)} onBlur={saveHeader} />
+              <textarea ref={dayNotesRef} className="inp" value={dayNotes} onChange={(e) => setDayNotes(e.target.value)} onBlur={saveHeader} />
             ) : practice.dayNotes ? (
               <ul style={{ margin: 0, paddingLeft: 18 }}>
                 {practice.dayNotes.split("\n").filter((line) => line.trim()).map((line, i) => (
@@ -6292,6 +6310,9 @@ function NewItemForm({ defaultSituation, defaultPosition, situations, positions,
   const [why, setWhy] = useState("");
   const [commonErrors, setCommonErrors] = useState("");
   const [cuesText, setCuesText] = useState("");
+  const whyRef = useAutoGrow(why);
+  const commonErrorsRef = useAutoGrow(commonErrors);
+  const cuesTextRef = useAutoGrow(cuesText);
 
   function submit() {
     if (!position.trim() || !name.trim()) return;
@@ -6314,10 +6335,10 @@ function NewItemForm({ defaultSituation, defaultPosition, situations, positions,
         <StructureSelect value={structure} onChange={setStructure} />
         <Field label="Name"><input className="inp" placeholder="Concept / skill name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Cues / Progression (one per line)">
-          <textarea className="inp" style={{ minHeight: 70 }} value={cuesText} onChange={(e) => setCuesText(e.target.value)} />
+          <textarea ref={cuesTextRef} className="inp" style={{ minHeight: 70 }} value={cuesText} onChange={(e) => setCuesText(e.target.value)} />
         </Field>
-        <Field label="Why"><textarea className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
-        <Field label="Common Errors"><textarea className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
+        <Field label="Why"><textarea ref={whyRef} className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
+        <Field label="Common Errors"><textarea ref={commonErrorsRef} className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
         <div className="row gap2">
           <button className="btn btn-g btn-sm" disabled={!position.trim() || !name.trim()} onClick={submit}>Create</button>
           <button className="btn btn-ghost btn-sm" onClick={onCancel}>Cancel</button>
@@ -6335,6 +6356,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
   const [name, setName] = useState(item.name);
   const [why, setWhy] = useState(item.why || "");
   const [commonErrors, setCommonErrors] = useState(item.commonErrors || "");
+  const whyRef = useAutoGrow(why);
+  const commonErrorsRef = useAutoGrow(commonErrors);
   const [addingCue, setAddingCue] = useState(false);
   const [cueDraft, setCueDraft] = useState("");
 
@@ -6372,8 +6395,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
           </Field>
           <StructureSelect value={structure} onChange={setStructure} />
           <Field label="Name"><input className="inp" placeholder="Concept / skill name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Why"><textarea className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
-          <Field label="Common Errors"><textarea className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
+          <Field label="Why"><textarea ref={whyRef} className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
+          <Field label="Common Errors"><textarea ref={commonErrorsRef} className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
           <div className="row gap2">
             <button className="btn btn-g btn-sm" onClick={save}>Save</button>
             <button className="btn btn-ghost btn-sm" onClick={onCancelEdit}>Cancel</button>
