@@ -2021,6 +2021,35 @@ function migrateDocuments(saved) {
   return { ...saved, documents: [] };
 }
 
+/**
+ * Closes gaps in practice numbering — e.g. a team's #1, #2, #4, #5 after its
+ * #3 was deleted before deletePractice started closing that gap itself.
+ * Renumbers every team's practices within a season 1..N in date order
+ * (ties broken by id, which sorts by creation time), for every season at
+ * once, not just the current one.
+ */
+function migrateSequentialPracticeNumbers(saved) {
+  if (!Array.isArray(saved.practices) || saved.practices.length === 0) return saved;
+  const groups = new Map();
+  for (const p of saved.practices) {
+    const key = `${p.teamId}|${seasonKey(p.date)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const nextNumberById = new Map();
+  let changed = false;
+  for (const group of groups.values()) {
+    const sorted = [...group].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    sorted.forEach((p, i) => {
+      const expected = i + 1;
+      if (p.practiceNumber !== expected) changed = true;
+      nextNumberById.set(p.id, expected);
+    });
+  }
+  if (!changed) return saved;
+  return { ...saved, practices: saved.practices.map((p) => ({ ...p, practiceNumber: nextNumberById.get(p.id) })) };
+}
+
 /** Drops cues left blank by editing one down to nothing and saving (fixed at the source, but strips any that already exist). */
 function migrateEmptyCues(saved) {
   if (!saved.syllabus || !saved.syllabus.some((i) => (i.cues || []).some((c) => !c.text || !c.text.trim()))) return saved;
@@ -2147,7 +2176,7 @@ const AppCtx = React.createContext(null);
 const useApp = () => React.useContext(AppCtx);
 
 function runMigrations(saved) {
-  return migrateDocuments(migrateTeamEvents(
+  return migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
     migrateCompetitionWeighIns(
     migrateWeighInSheetWeightClasses(
       migrateTournamentResults(
@@ -2166,7 +2195,7 @@ function runMigrations(saved) {
         )
       )
     )
-  )));
+  ))));
 }
 
 const APP_STATE_TABLE = "app_state";
@@ -2755,11 +2784,26 @@ function makeApi(update) {
       return id;
     },
     deletePractice(id) {
-      update((s) => ({
-        ...s,
-        practices: s.practices.filter((p) => p.id !== id),
-        weighInSheets: s.weighInSheets.map((w) => (w.practiceId === id ? { ...w, practiceId: null } : w)),
-      }));
+      update((s) => {
+        const removed = s.practices.find((p) => p.id === id);
+        const remaining = s.practices.filter((p) => p.id !== id);
+        // Close the gap this delete would otherwise leave in that team's
+        // numbering for the season (e.g. #1, #2, #4 after deleting #3) —
+        // shift every later practice for the same team/season down by one.
+        const season = removed ? seasonKey(removed.date) : null;
+        const practices = removed && removed.practiceNumber != null
+          ? remaining.map((p) =>
+              p.teamId === removed.teamId && seasonKey(p.date) === season && p.practiceNumber > removed.practiceNumber
+                ? { ...p, practiceNumber: p.practiceNumber - 1 }
+                : p
+            )
+          : remaining;
+        return {
+          ...s,
+          practices,
+          weighInSheets: s.weighInSheets.map((w) => (w.practiceId === id ? { ...w, practiceId: null } : w)),
+        };
+      });
     },
     updatePracticeHeader: (id, data) => patchIn("practices", id, data),
     addRow(pid, category) {
