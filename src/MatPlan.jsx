@@ -3576,10 +3576,19 @@ function Dashboard() {
   // shouldn't hide it the way it would a practice or competition.
   const onTeamOrAll = (row) => !teamFilter || !row.teamId || row.teamId === teamFilter;
   const events = [
-    ...state.practices.filter((p) => onTeam(p) && inRange(p.date)).map((p) => ({ kind: "Practice", date: p.date, id: p.id, teamId: p.teamId, num: p.practiceNumber })),
-    ...state.competitions.filter((c) => onTeam(c) && inRange(c.date)).map((c) => ({ kind: "Competition", date: c.date, id: c.id, name: c.name, teamId: c.teamId })),
-    ...state.teamEvents.filter((e) => onTeamOrAll(e) && inRange(e.date)).map((e) => ({ kind: "Event", date: e.date, id: e.id, name: e.name, teamId: e.teamId })),
-  ].sort((a, b) => a.date.localeCompare(b.date));
+    ...state.practices.filter((p) => onTeam(p) && inRange(p.date)).map((p) => ({ kind: "Practice", date: p.date, id: p.id, teamId: p.teamId, num: p.practiceNumber, startTime: p.startTime })),
+    ...state.competitions.filter((c) => onTeam(c) && inRange(c.date)).map((c) => ({ kind: "Competition", date: c.date, id: c.id, name: c.name, teamId: c.teamId, startTime: c.startTime })),
+    ...state.teamEvents.filter((e) => onTeamOrAll(e) && inRange(e.date)).map((e) => ({ kind: "Event", date: e.date, id: e.id, name: e.name, teamId: e.teamId, startTime: e.startTime })),
+  ].sort((a, b) => {
+    const d = a.date.localeCompare(b.date);
+    if (d !== 0) return d;
+    const at = parseClock(a.startTime);
+    const bt = parseClock(b.startTime);
+    if (at === null && bt === null) return 0;
+    if (at === null) return 1;
+    if (bt === null) return -1;
+    return at - bt;
+  });
 
   for (const w of weeks) w.events = events.filter((e) => e.date >= w.startK && e.date <= w.endK);
 
@@ -3689,15 +3698,31 @@ function CalendarSection({ teamFilter, onTeamFilterChange }) {
   const onTeamOrAll = (row) => !teamFilter || !row.teamId || row.teamId === teamFilter;
   for (const p of state.practices) {
     if (!onTeam(p)) continue;
-    ensure(p.date).practices.push({ id: p.id, practiceNumber: p.practiceNumber, teamId: p.teamId });
+    ensure(p.date).practices.push({ id: p.id, practiceNumber: p.practiceNumber, teamId: p.teamId, startTime: p.startTime });
   }
   for (const c of state.competitions) {
     if (!onTeam(c)) continue;
-    ensure(c.date).competitions.push({ id: c.id, name: c.name, type: c.type, teamId: c.teamId });
+    ensure(c.date).competitions.push({ id: c.id, name: c.name, type: c.type, teamId: c.teamId, startTime: c.startTime });
   }
   for (const ev of state.teamEvents) {
     if (!onTeamOrAll(ev)) continue;
-    ensure(ev.date).events.push({ id: ev.id, name: ev.name, teamId: ev.teamId });
+    ensure(ev.date).events.push({ id: ev.id, name: ev.name, teamId: ev.teamId, startTime: ev.startTime });
+  }
+  // Each day's own lists were only ever in creation order — sort by actual
+  // start time so e.g. a 5:30 practice lists above a 6:30 one, same as the
+  // Practice Plans page and Look Ahead. Blank/unparsed times sort last.
+  const byTime = (a, b) => {
+    const at = parseClock(a.startTime);
+    const bt = parseClock(b.startTime);
+    if (at === null && bt === null) return 0;
+    if (at === null) return 1;
+    if (bt === null) return -1;
+    return at - bt;
+  };
+  for (const day of byDay.values()) {
+    day.practices.sort(byTime);
+    day.competitions.sort(byTime);
+    day.events.sort(byTime);
   }
 
   const monthLabel = monthStart.toLocaleDateString(undefined, { month: "long", year: "numeric" });
