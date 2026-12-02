@@ -1279,6 +1279,21 @@ function stripHtml(html) {
     .trim();
 }
 
+function escapeHtml(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** A playbook item's cues as the bullet-list HTML a Teaching Cues field
+ * (RichTextEditor) actually renders — matching the <ul><li> that field's
+ * own "Bullet list" button produces, instead of one pipe-separated line. */
+function cuesToHtml(cues) {
+  if (!cues || cues.length === 0) return "";
+  return `<ul>${cues.map((c) => `<li>${escapeHtml(c.text)}</li>`).join("")}</ul>`;
+}
+
 function toCsv(rows) {
   return rows
     .map((r) =>
@@ -2050,6 +2065,36 @@ function migrateSequentialPracticeNumbers(saved) {
   return { ...saved, practices: saved.practices.map((p) => ({ ...p, practiceNumber: nextNumberById.get(p.id) })) };
 }
 
+/**
+ * A row's Teaching Cues used to be seeded from a linked playbook item as one
+ * plain-text line ("Jog | Shuffle Inside | Skip"), not the bullet list the
+ * Teaching Cues field (a rich text editor) actually renders. Converts any
+ * row whose Teaching Cues is still plain text — no HTML tag at all, the
+ * signature of that old auto-seed never having been hand-edited since —
+ * into a real <ul><li> bullet list, splitting on the old " | " separator
+ * (or just wrapping a single line as one bullet if there's no separator).
+ * Anything that already contains a tag is left alone: it's either already a
+ * list, or a coach's own typed note, which this has no business rewriting.
+ */
+function migrateTeachingCuesToBullets(saved) {
+  if (!Array.isArray(saved.practices)) return saved;
+  let changed = false;
+  const practices = saved.practices.map((p) => {
+    if (!Array.isArray(p.rows) || p.rows.length === 0) return p;
+    const rows = p.rows.map((r) => {
+      const tc = r.teachingCues;
+      if (!tc || typeof tc !== "string" || /<[a-z][\s\S]*>/i.test(tc)) return r;
+      const parts = tc.split("|").map((s) => s.trim()).filter(Boolean);
+      if (parts.length === 0) return r;
+      changed = true;
+      return { ...r, teachingCues: cuesToHtml(parts.map((text) => ({ text }))) };
+    });
+    return rows === p.rows ? p : { ...p, rows };
+  });
+  if (!changed) return saved;
+  return { ...saved, practices };
+}
+
 /** Drops cues left blank by editing one down to nothing and saving (fixed at the source, but strips any that already exist). */
 function migrateEmptyCues(saved) {
   if (!saved.syllabus || !saved.syllabus.some((i) => (i.cues || []).some((c) => !c.text || !c.text.trim()))) return saved;
@@ -2176,7 +2221,7 @@ const AppCtx = React.createContext(null);
 const useApp = () => React.useContext(AppCtx);
 
 function runMigrations(saved) {
-  return migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
+  return migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
     migrateCompetitionWeighIns(
     migrateWeighInSheetWeightClasses(
       migrateTournamentResults(
@@ -2195,7 +2240,7 @@ function runMigrations(saved) {
         )
       )
     )
-  ))));
+  )))));
 }
 
 const APP_STATE_TABLE = "app_state";
@@ -2826,7 +2871,7 @@ function makeApi(update) {
     setRowSyllabusItem(pid, rowId, syllabusItemId) {
       update((s) => {
         const item = s.syllabus.find((i) => i.id === syllabusItemId);
-        const cueText = item ? item.cues.map((c) => c.text).join(" | ") : "";
+        const cueText = item ? cuesToHtml(item.cues) : "";
         return {
           ...s,
           practices: s.practices.map((p) =>
@@ -2867,7 +2912,7 @@ function makeApi(update) {
         let seededCue = "";
         if (match) {
           itemId = match.id;
-          seededCue = match.cues.map((c) => c.text).join(" | ");
+          seededCue = cuesToHtml(match.cues);
         } else {
           itemId = uid();
           const plainCue = stripHtml(teachingCues).trim();
@@ -5439,7 +5484,7 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
                 setAdHocLabel("");
                 if (!teachingCues) {
                   const picked = state.syllabus.find((i) => i.id === id);
-                  if (picked) setTeachingCues(picked.cues.map((c) => c.text).join(" | "));
+                  if (picked) setTeachingCues(cuesToHtml(picked.cues));
                 }
               }}
               onBlur={blurSkillConcept}
