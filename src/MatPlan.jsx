@@ -2847,6 +2847,72 @@ function makeApi(update) {
     updateRow(pid, rowId, data) {
       patchPractice(pid, (p) => ({ ...p, rows: p.rows.map((r) => (r.id === rowId ? { ...r, ...data } : r)) }));
     },
+    /**
+     * Called when a coach blurs an ad-hoc Skill/Concept field (typed, not
+     * picked from the dropdown) with a non-empty label — folds it into the
+     * Playbook automatically instead of leaving it as a one-off label that
+     * never shows up again. If an item with that exact name already exists
+     * (typed by hand instead of picked), links to it rather than making a
+     * duplicate. Otherwise creates a new item under a catch-all "Uncategorized"
+     * position/structure=this row's category, seeded with this row's own
+     * Teaching Cues as its first cue — ready to re-file into a real
+     * Position/Situation from the Playbook later. Either way the row itself
+     * ends up linked, same as if it had been picked from the dropdown.
+     */
+    resolveAdHocToPlaybook(pid, rowId, { category, durationMin, outcome, label, teachingCues }) {
+      update((s) => {
+        const match = s.syllabus.find((i) => i.name.trim().toLowerCase() === label.toLowerCase());
+        let syllabus = s.syllabus;
+        let itemId;
+        let seededCue = "";
+        if (match) {
+          itemId = match.id;
+          seededCue = match.cues.map((c) => c.text).join(" | ");
+        } else {
+          itemId = uid();
+          const plainCue = stripHtml(teachingCues).trim();
+          syllabus = [
+            ...s.syllabus,
+            {
+              id: itemId,
+              situation: null,
+              position: "Uncategorized",
+              structure: category,
+              name: label,
+              order: nextOrder(s.syllabus),
+              why: null,
+              commonErrors: null,
+              cues: plainCue ? [{ id: uid(), order: 0, text: plainCue }] : [],
+            },
+          ];
+          seededCue = plainCue;
+        }
+        return {
+          ...s,
+          syllabus,
+          practices: s.practices.map((p) =>
+            p.id !== pid
+              ? p
+              : {
+                  ...p,
+                  rows: p.rows.map((r) =>
+                    r.id !== rowId
+                      ? r
+                      : {
+                          ...r,
+                          category,
+                          durationMin,
+                          outcome,
+                          syllabusItemId: itemId,
+                          adHocLabel: "",
+                          teachingCues: r.teachingCues || seededCue,
+                        }
+                  ),
+                }
+          ),
+        };
+      });
+    },
     deleteRow(pid, rowId) {
       patchPractice(pid, (p) => ({ ...p, rows: p.rows.filter((r) => r.id !== rowId) }));
     },
@@ -5321,6 +5387,19 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
     });
   }
 
+  // A typed-not-picked Skill/Concept, once the coach moves on, is folded
+  // into the Playbook automatically instead of staying a one-off label —
+  // see resolveAdHocToPlaybook. An empty field has nothing to fold in, so
+  // it just falls back to the normal save.
+  function blurSkillConcept() {
+    const label = adHocLabel.trim();
+    if (!label) { save(); return; }
+    api.resolveAdHocToPlaybook(practiceId, row.id, {
+      category, durationMin: Number(durationMin) || 0, outcome: row.outcome, label, teachingCues,
+    });
+    setAdHocLabel("");
+  }
+
   return (
     <div className="pad prow">
       <div className="prow-grid">
@@ -5363,7 +5442,7 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
                   if (picked) setTeachingCues(picked.cues.map((c) => c.text).join(" | "));
                 }
               }}
-              onBlur={() => save()}
+              onBlur={blurSkillConcept}
             />
           ) : (
             <span className="sb prow-name">{adHocLabel || "(untitled)"}</span>
