@@ -1294,6 +1294,27 @@ function cuesToHtml(cues) {
   return `<ul>${cues.map((c) => `<li>${escapeHtml(c.text)}</li>`).join("")}</ul>`;
 }
 
+/** Shared by resolveAdHocToPlaybook and resolveAllAdHocToPlaybook: finds an
+ * existing playbook item matching this label (case-insensitive) or creates
+ * one under a catch-all "Uncategorized" position, seeded from this row's
+ * own Teaching Cues. Takes the syllabus array to search/append to as a
+ * plain argument (not read from state directly) so the bulk version can
+ * thread one running array through several rows without losing an item it
+ * just created to an earlier row in the same batch. */
+function resolveOneAdHocItem(syllabus, category, label, teachingCuesHtml) {
+  const match = syllabus.find((i) => i.name.trim().toLowerCase() === label.toLowerCase());
+  if (match) return { syllabus, itemId: match.id, seededCue: cuesToHtml(match.cues) };
+  const itemId = uid();
+  const plainCue = stripHtml(teachingCuesHtml).trim();
+  const order = syllabus.length ? Math.max(...syllabus.map((x) => x.order || 0)) + 1 : 0;
+  const newItem = {
+    id: itemId, situation: null, position: "Uncategorized", structure: category,
+    name: label, order, why: null, commonErrors: null,
+    cues: plainCue ? [{ id: uid(), order: 0, text: plainCue }] : [],
+  };
+  return { syllabus: [...syllabus, newItem], itemId, seededCue: plainCue };
+}
+
 function toCsv(rows) {
   return rows
     .map((r) =>
@@ -2906,32 +2927,7 @@ function makeApi(update) {
      */
     resolveAdHocToPlaybook(pid, rowId, { category, durationMin, outcome, label, teachingCues }) {
       update((s) => {
-        const match = s.syllabus.find((i) => i.name.trim().toLowerCase() === label.toLowerCase());
-        let syllabus = s.syllabus;
-        let itemId;
-        let seededCue = "";
-        if (match) {
-          itemId = match.id;
-          seededCue = cuesToHtml(match.cues);
-        } else {
-          itemId = uid();
-          const plainCue = stripHtml(teachingCues).trim();
-          syllabus = [
-            ...s.syllabus,
-            {
-              id: itemId,
-              situation: null,
-              position: "Uncategorized",
-              structure: category,
-              name: label,
-              order: nextOrder(s.syllabus),
-              why: null,
-              commonErrors: null,
-              cues: plainCue ? [{ id: uid(), order: 0, text: plainCue }] : [],
-            },
-          ];
-          seededCue = plainCue;
-        }
+        const { syllabus, itemId, seededCue } = resolveOneAdHocItem(s.syllabus, category, label, teachingCues);
         return {
           ...s,
           syllabus,
@@ -2953,6 +2949,46 @@ function makeApi(update) {
                           teachingCues: r.teachingCues || seededCue,
                         }
                   ),
+                }
+          ),
+        };
+      });
+    },
+    /**
+     * Same as resolveAdHocToPlaybook, but for every ad-hoc row in a practice
+     * at once — e.g. backfilling the Playbook from a practice that was
+     * built (or even reconciled) before this existed, without having to
+     * click into and back out of each row's Skill/Concept field by hand.
+     * Processes rows in order through one running syllabus array, so two
+     * rows with the same ad-hoc name in this same practice link to one
+     * shared new item instead of creating a duplicate for each.
+     */
+    resolveAllAdHocToPlaybook(pid) {
+      update((s) => {
+        const practice = s.practices.find((p) => p.id === pid);
+        if (!practice) return s;
+        let syllabus = s.syllabus;
+        const rowUpdates = new Map();
+        for (const r of practice.rows) {
+          if (r.syllabusItemId || !r.adHocLabel || !r.adHocLabel.trim()) continue;
+          const result = resolveOneAdHocItem(syllabus, r.category, r.adHocLabel.trim(), r.teachingCues);
+          syllabus = result.syllabus;
+          rowUpdates.set(r.id, { itemId: result.itemId, seededCue: result.seededCue });
+        }
+        if (rowUpdates.size === 0) return s;
+        return {
+          ...s,
+          syllabus,
+          practices: s.practices.map((p) =>
+            p.id !== pid
+              ? p
+              : {
+                  ...p,
+                  rows: p.rows.map((r) => {
+                    const u = rowUpdates.get(r.id);
+                    if (!u) return r;
+                    return { ...r, syllabusItemId: u.itemId, adHocLabel: "", teachingCues: r.teachingCues || u.seededCue };
+                  }),
                 }
           ),
         };
@@ -5250,6 +5286,11 @@ function PracticeEditor({ practiceId }) {
           <div className="row gap2 wrapf">
             <button className="btn btn-ghost btn-sm" onClick={() => setDuplicating((v) => !v)}>Duplicate</button>
             <button className="btn btn-ghost btn-sm" onClick={exportCsv}>Export CSV</button>
+            {practice.rows.some((r) => !r.syllabusItemId && r.adHocLabel && r.adHocLabel.trim()) && (
+              <button className="btn btn-ghost btn-sm" onClick={() => api.resolveAllAdHocToPlaybook(practice.id)}>
+                Add All to Playbook
+              </button>
+            )}
             <button className="btn btn-ghost btn-sm" onClick={() => window.print()}>Print / Save as PDF</button>
             {editable ? (
               <>
