@@ -555,14 +555,14 @@ const CSS = `
 
 /* ============================== DOMAIN CONSTANTS ============================== */
 
-const CATEGORIES = ["WARM_UP", "INSTRUCTION", "DRILL", "LIVE", "BREAK", "GAME"];
+const CATEGORIES = ["WARM_UP", "INSTRUCTION", "DRILL", "LIVE", "BREAK", "GAME", "REVIEW"];
 const CATEGORY_LABEL = {
   WARM_UP: "Warm Up", INSTRUCTION: "Teach", DRILL: "Drill",
-  LIVE: "Live", BREAK: "Break", GAME: "Game",
+  LIVE: "Live", BREAK: "Break", GAME: "Game", REVIEW: "Review",
 };
 const CATEGORY_TONE = {
   WARM_UP: "slate", INSTRUCTION: "emerald", DRILL: "amber",
-  LIVE: "red", BREAK: "blue", GAME: "orange",
+  LIVE: "red", BREAK: "blue", GAME: "orange", REVIEW: "slate",
 };
 
 const OUTCOMES = ["PLANNED", "DONE", "MODIFIED", "SKIPPED", "ADDED", "REVIEW"];
