@@ -565,12 +565,12 @@ const CATEGORY_TONE = {
   LIVE: "red", BREAK: "blue", GAME: "orange",
 };
 
-const OUTCOMES = ["PLANNED", "DONE", "MODIFIED", "SKIPPED", "ADDED"];
+const OUTCOMES = ["PLANNED", "DONE", "MODIFIED", "SKIPPED", "ADDED", "REVIEW"];
 const OUTCOME_LABEL = {
-  PLANNED: "Planned", DONE: "Done", MODIFIED: "Modified", SKIPPED: "Skipped", ADDED: "Added",
+  PLANNED: "Planned", DONE: "Done", MODIFIED: "Modified", SKIPPED: "Skipped", ADDED: "Added", REVIEW: "Review",
 };
 const OUTCOME_TONE = {
-  PLANNED: "slate", DONE: "emerald", MODIFIED: "amber", SKIPPED: "red", ADDED: "blue",
+  PLANNED: "slate", DONE: "emerald", MODIFIED: "amber", SKIPPED: "red", ADDED: "blue", REVIEW: "orange",
 };
 
 const WIN_TYPES = ["PIN", "TF", "MD", "DEC", "FF", "INJ", "DQ"];
@@ -2116,6 +2116,24 @@ function migrateTeachingCuesToBullets(saved) {
   return { ...saved, practices };
 }
 
+/** Converts each practice row's old single `outcome` string into an `outcomes` array, so a row can carry more than one status (e.g. "Done" + "Review"). */
+function migrateRowOutcomes(saved) {
+  if (!Array.isArray(saved.practices)) return saved;
+  let changed = false;
+  const practices = saved.practices.map((p) => {
+    if (!Array.isArray(p.rows) || p.rows.length === 0) return p;
+    const rows = p.rows.map((r) => {
+      if (Array.isArray(r.outcomes)) return r;
+      changed = true;
+      const { outcome, ...rest } = r;
+      return { ...rest, outcomes: outcome ? [outcome] : [] };
+    });
+    return rows === p.rows ? p : { ...p, rows };
+  });
+  if (!changed) return saved;
+  return { ...saved, practices };
+}
+
 /** Drops cues left blank by editing one down to nothing and saving (fixed at the source, but strips any that already exist). */
 function migrateEmptyCues(saved) {
   if (!saved.syllabus || !saved.syllabus.some((i) => (i.cues || []).some((c) => !c.text || !c.text.trim()))) return saved;
@@ -2242,7 +2260,7 @@ const AppCtx = React.createContext(null);
 const useApp = () => React.useContext(AppCtx);
 
 function runMigrations(saved) {
-  return migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
+  return migrateRowOutcomes(migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
     migrateCompetitionWeighIns(
     migrateWeighInSheetWeightClasses(
       migrateTournamentResults(
@@ -2261,7 +2279,7 @@ function runMigrations(saved) {
         )
       )
     )
-  )))));
+  ))))));
 }
 
 const APP_STATE_TABLE = "app_state";
@@ -2879,7 +2897,7 @@ function makeApi(update) {
           ...p.rows,
           {
             id: uid(), order: nextOrder(p.rows), category, durationMin: 0,
-            syllabusItemId: null, adHocLabel: "", teachingCues: "", outcome: "PLANNED",
+            syllabusItemId: null, adHocLabel: "", teachingCues: "", outcomes: ["PLANNED"],
           },
         ],
       }));
@@ -2925,7 +2943,7 @@ function makeApi(update) {
      * Position/Situation from the Playbook later. Either way the row itself
      * ends up linked, same as if it had been picked from the dropdown.
      */
-    resolveAdHocToPlaybook(pid, rowId, { category, durationMin, outcome, label, teachingCues }) {
+    resolveAdHocToPlaybook(pid, rowId, { category, durationMin, outcomes, label, teachingCues }) {
       update((s) => {
         const { syllabus, itemId, seededCue } = resolveOneAdHocItem(s.syllabus, category, label, teachingCues);
         return {
@@ -2943,7 +2961,7 @@ function makeApi(update) {
                           ...r,
                           category,
                           durationMin,
-                          outcome,
+                          outcomes,
                           syllabusItemId: itemId,
                           adHocLabel: "",
                           teachingCues: r.teachingCues || seededCue,
@@ -4825,10 +4843,11 @@ function ArchivePage() {
       <div className="card divide">
         {practices.map((p) => {
           const counts = {
-            DONE: p.rows.filter((i) => i.outcome === "DONE").length,
-            MODIFIED: p.rows.filter((i) => i.outcome === "MODIFIED").length,
-            SKIPPED: p.rows.filter((i) => i.outcome === "SKIPPED").length,
-            ADDED: p.rows.filter((i) => i.outcome === "ADDED").length,
+            DONE: p.rows.filter((i) => (i.outcomes || []).includes("DONE")).length,
+            MODIFIED: p.rows.filter((i) => (i.outcomes || []).includes("MODIFIED")).length,
+            SKIPPED: p.rows.filter((i) => (i.outcomes || []).includes("SKIPPED")).length,
+            ADDED: p.rows.filter((i) => (i.outcomes || []).includes("ADDED")).length,
+            REVIEW: p.rows.filter((i) => (i.outcomes || []).includes("REVIEW")).length,
           };
           return (
             <div key={p.id} className="pad row between wrapf click" onClick={() => go("practice", "detail", p.id)}>
@@ -4838,6 +4857,7 @@ function ArchivePage() {
                 {counts.MODIFIED > 0 && <Pill label={`${counts.MODIFIED} modified`} tone="amber" />}
                 {counts.SKIPPED > 0 && <Pill label={`${counts.SKIPPED} skipped`} tone="red" />}
                 {counts.ADDED > 0 && <Pill label={`${counts.ADDED} added`} tone="blue" />}
+                {counts.REVIEW > 0 && <Pill label={`${counts.REVIEW} review`} tone="orange" />}
               </div>
             </div>
           );
@@ -5268,7 +5288,7 @@ function PracticeEditor({ practiceId }) {
         item ? [item.position, item.situation].filter(Boolean).join(" > ") : "",
         item ? item.cues.map((c) => c.text).join(" | ") : "",
         stripHtml(r.teachingCues),
-        OUTCOME_LABEL[r.outcome],
+        (r.outcomes || []).map((o) => OUTCOME_LABEL[o]).join(" | "),
       ]);
     });
     download(`practice-${practice.date}.csv`, toCsv(rows));
@@ -5469,7 +5489,6 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
       durationMin: Number(durationMin) || 0,
       adHocLabel,
       teachingCues,
-      outcome: o.outcome || row.outcome,
     });
   }
 
@@ -5481,9 +5500,15 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
     const label = adHocLabel.trim();
     if (!label) { save(); return; }
     api.resolveAdHocToPlaybook(practiceId, row.id, {
-      category, durationMin: Number(durationMin) || 0, outcome: row.outcome, label, teachingCues,
+      category, durationMin: Number(durationMin) || 0, outcomes: row.outcomes, label, teachingCues,
     });
     setAdHocLabel("");
+  }
+
+  function toggleOutcome(o) {
+    const current = row.outcomes || [];
+    const next = current.includes(o) ? current.filter((x) => x !== o) : [...current, o];
+    api.updateRow(practiceId, row.id, { outcomes: next });
   }
 
   return (
@@ -5564,13 +5589,13 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
           <button
             key={o}
             disabled={!editable}
-            onClick={() => save({ outcome: o })}
+            onClick={() => toggleOutcome(o)}
             style={{ border: "none", background: "none", padding: 0, cursor: editable ? "pointer" : "default" }}
           >
             <span
               className="pill"
               style={{
-                opacity: row.outcome === o ? 1 : 0.35,
+                opacity: (row.outcomes || []).includes(o) ? 1 : 0.35,
                 background: `var(--tone-${OUTCOME_TONE[o]}-bg)`,
                 color: `var(--tone-${OUTCOME_TONE[o]}-color)`,
                 borderColor: `var(--tone-${OUTCOME_TONE[o]}-border)`,
