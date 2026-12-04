@@ -3755,11 +3755,14 @@ function GlobalSearch() {
 
 function PracticeSubNav() {
   const { view, go } = useApp();
-  const here = view.tab === "practice" && view.sub === "archive" ? "archive" : "plans";
+  const here = view.tab === "practice" && view.sub === "archive" ? "archive"
+    : view.tab === "practice" && view.sub === "tracker" ? "tracker"
+    : "plans";
   return (
     <div className="tabs" style={{ padding: 0, marginBottom: 12 }}>
       <button className={`tab${here === "plans" ? " on" : ""}`} onClick={() => go("practice")}>Plans</button>
       <button className={`tab${here === "archive" ? " on" : ""}`} onClick={() => go("practice", "archive")}>Archive</button>
+      <button className={`tab${here === "tracker" ? " on" : ""}`} onClick={() => go("practice", "tracker")}>Skills Tracker</button>
     </div>
   );
 }
@@ -4886,6 +4889,112 @@ function ArchivePage() {
   );
 }
 
+const TRACKER_BUCKET_BY_CATEGORY = { INSTRUCTION: "taught", DRILL: "drilled", REVIEW: "reviewed" };
+const fmtTrackerDate = (s) => parseDateOnly(s).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+/**
+ * Season-long, per-team record of every Playbook skill/drill that has shown
+ * up in a practice plan row — and every date it did, split by which of the
+ * three category "phases" (Teach, Drill, Review) that row was. Built purely
+ * from existing practice rows (every category/team/date is already there);
+ * nothing new is persisted.
+ */
+function SkillsTrackerPage() {
+  const { state } = useApp();
+  const teamName = useTeamName();
+  const byId = useMemo(() => new Map(state.syllabus.map((i) => [i.id, i])), [state.syllabus]);
+
+  const currentSeason = seasonKey(todayStr());
+  const seasons = Array.from(new Set(state.practices.map((p) => seasonKey(p.date))));
+  if (!seasons.includes(currentSeason)) seasons.push(currentSeason);
+  seasons.sort((a, b) => b - a);
+  const [season, setSeason] = useState(currentSeason);
+  const [teamId, setTeamId] = useState((state.teams[0] || {}).id || null);
+
+  const order = state.categoryOrder;
+  const positionOrder = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
+  const positionRank = new Map(positionOrder.map((p, i) => [p, i]));
+
+  const rows = useMemo(() => {
+    const byItem = new Map();
+    for (const p of state.practices) {
+      if (p.teamId !== teamId || seasonKey(p.date) !== season) continue;
+      for (const r of p.rows) {
+        const bucket = TRACKER_BUCKET_BY_CATEGORY[r.category];
+        if (!bucket) continue;
+        const item = r.syllabusItemId ? byId.get(r.syllabusItemId) : null;
+        const name = item ? item.name : (r.adHocLabel || "").trim();
+        if (!name) continue;
+        const key = item ? `id:${item.id}` : `adhoc:${name.toLowerCase()}`;
+        if (!byItem.has(key)) {
+          byItem.set(key, {
+            name, position: item ? item.position : "Uncategorized",
+            taught: new Set(), reviewed: new Set(), drilled: new Set(),
+          });
+        }
+        byItem.get(key)[bucket].add(p.date);
+      }
+    }
+    return [...byItem.values()]
+      .map((v) => ({ ...v, taught: [...v.taught].sort(), reviewed: [...v.reviewed].sort(), drilled: [...v.drilled].sort() }))
+      .sort((a, b) => {
+        const pr = (positionRank.get(a.position) ?? 999) - (positionRank.get(b.position) ?? 999);
+        return pr !== 0 ? pr : a.name.localeCompare(b.name);
+      });
+  }, [state.practices, teamId, season, byId, positionRank]);
+
+  const fmtCell = (dates) => (dates.length ? dates.map(fmtTrackerDate).join(", ") : "—");
+
+  function exportCsv() {
+    const out = [["Skill / Drill", "Category", "Taught", "Reviewed", "Drilled"]];
+    for (const r of rows) out.push([r.name, r.position, fmtCell(r.taught), fmtCell(r.reviewed), fmtCell(r.drilled)]);
+    download(`skills-tracker-${(teamName(teamId) || "team").replace(/\s+/g, "-")}-${seasonLabel(season)}.csv`, toCsv(out));
+  }
+
+  return (
+    <div className="grid" style={{ gap: 20 }}>
+      <div className="card hdr-accent hdr-accent-warm">
+        <div className="pad" style={{ paddingBottom: 0 }}><PracticeSubNav /></div>
+        <div className="hdr">
+          <h1 className="b" style={{ fontSize: 17 }}>Skills/Drills Tracker</h1>
+          <div className="row gap2 wrapf">
+            <select className="inp" value={season} onChange={(e) => setSeason(Number(e.target.value))}>
+              {seasons.map((s) => <option key={s} value={s}>Season {seasonLabel(s)}</option>)}
+            </select>
+            <TeamSelect value={teamId} onChange={setTeamId} style={{ maxWidth: 180 }} />
+            <button className="btn btn-ghost btn-sm" onClick={exportCsv}>Export CSV</button>
+          </div>
+        </div>
+        <p className="muted xs" style={{ padding: "8px 16px 12px" }}>
+          Every skill/drill {teamName(teamId) || "this team"} has been taught, reviewed, or drilled in Season {seasonLabel(season)}, and every date it happened.
+        </p>
+      </div>
+
+      <div className="card" style={{ overflowX: "auto" }}>
+        <table>
+          <thead>
+            <tr><th>Skill / Drill</th><th>Category</th><th>Taught</th><th>Reviewed</th><th>Drilled</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={(r.position || "") + "|" + r.name}>
+                <td className="sb">{r.name}</td>
+                <td className="muted xs">{r.position}</td>
+                <td className="xs">{fmtCell(r.taught)}</td>
+                <td className="xs">{fmtCell(r.reviewed)}</td>
+                <td className="xs">{fmtCell(r.drilled)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {rows.length === 0 && (
+          <div className="pad muted xs">No Teach, Review, or Drill rows logged for this team in this season yet.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
   const ref = useRef(null);
   const lastValue = useRef(null);
@@ -5559,20 +5668,33 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
               </span>
             </>
           ) : editable ? (
-            <SkillConceptField
-              value={adHocLabel}
-              options={leafOptions}
-              onChangeText={setAdHocLabel}
-              onPick={(id) => {
-                api.setRowSyllabusItem(practiceId, row.id, id);
-                setAdHocLabel("");
-                if (!teachingCues) {
-                  const picked = state.syllabus.find((i) => i.id === id);
-                  if (picked) setTeachingCues(cuesToHtml(picked.cues));
-                }
-              }}
-              onBlur={blurSkillConcept}
-            />
+            <>
+              <SkillConceptField
+                value={adHocLabel}
+                options={leafOptions}
+                onChangeText={setAdHocLabel}
+                onPick={(id) => {
+                  api.setRowSyllabusItem(practiceId, row.id, id);
+                  setAdHocLabel("");
+                  if (!teachingCues) {
+                    const picked = state.syllabus.find((i) => i.id === id);
+                    if (picked) setTeachingCues(cuesToHtml(picked.cues));
+                  }
+                }}
+                onBlur={blurSkillConcept}
+              />
+              {adHocLabel.trim() && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm no-print"
+                  style={{ marginTop: 4 }}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={blurSkillConcept}
+                >
+                  + Add to Playbook
+                </button>
+              )}
+            </>
           ) : (
             <span className="sb prow-name">{adHocLabel || "(untitled)"}</span>
           )}
@@ -8581,6 +8703,7 @@ function Screen() {
     case "practice":
       if (view.sub === "detail") return <PracticeEditor key={view.id} practiceId={view.id} />;
       if (view.sub === "archive") return <ArchivePage />;
+      if (view.sub === "tracker") return <SkillsTrackerPage />;
       return <PracticeListPage />;
     case "roster":
       return <RosterPage highlightId={view.id} />;
