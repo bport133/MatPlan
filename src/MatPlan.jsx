@@ -668,6 +668,7 @@ const THEME_DEFAULTS = {
 };
 
 const GENERAL = "General";
+const DEFAULT_POSITION_ORDER = ["Neutral Position", "Top Position", "Bottom Position", "Live Wrestling", "Games", "Uncategorized"];
 
 /* ============================== SEED CURRICULUM ==============================
  * Transcribed from the coach's curriculum spreadsheet and the "Basic Skills,
@@ -1785,6 +1786,7 @@ function useAutoGrow(value) {
 const STORAGE_KEY = "matplan-state";
 const SYLLABUS_REVISION = 6;
 const NUMBERING_REVISION = 1;
+const POSITION_ORDER_REVISION = 1;
 
 /**
  * Rebuild a saved state's syllabus from the current seed without breaking
@@ -2134,6 +2136,21 @@ function migrateRowOutcomes(saved) {
   return { ...saved, practices };
 }
 
+/** One-time default for how Playbook Positions are ordered: Neutral, Top,
+ * Bottom, Live Wrestling, Games, then Uncategorized, with anything else
+ * falling in after (alphabetically). Also clears any custom Situation
+ * order so Situations always sort alphabetically. Gated by a revision so a
+ * coach's own drag-reorder on the Organize Categories page afterward is
+ * never clobbered on a later load. */
+function migratePositionOrder(saved) {
+  if (saved.positionOrderRevision === POSITION_ORDER_REVISION) return saved;
+  return {
+    ...saved,
+    categoryOrder: { ...(saved.categoryOrder || {}), POSITION: DEFAULT_POSITION_ORDER, SITUATION: [] },
+    positionOrderRevision: POSITION_ORDER_REVISION,
+  };
+}
+
 /** Drops cues left blank by editing one down to nothing and saving (fixed at the source, but strips any that already exist). */
 function migrateEmptyCues(saved) {
   if (!saved.syllabus || !saved.syllabus.some((i) => (i.cues || []).some((c) => !c.text || !c.text.trim()))) return saved;
@@ -2248,11 +2265,12 @@ function seedState() {
     weighInSheets: [],
     weightClassSets: [],
     history,
-    categoryOrder: { POSITION: [], SITUATION: [], STRUCTURE: [] },
+    categoryOrder: { POSITION: DEFAULT_POSITION_ORDER, SITUATION: [], STRUCTURE: [] },
     links: [],
     documents: [],
     syllabusRevision: SYLLABUS_REVISION,
     numberingRevision: NUMBERING_REVISION,
+    positionOrderRevision: POSITION_ORDER_REVISION,
   };
 }
 
@@ -2260,7 +2278,7 @@ const AppCtx = React.createContext(null);
 const useApp = () => React.useContext(AppCtx);
 
 function runMigrations(saved) {
-  return migrateRowOutcomes(migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
+  return migratePositionOrder(migrateRowOutcomes(migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
     migrateCompetitionWeighIns(
     migrateWeighInSheetWeightClasses(
       migrateTournamentResults(
@@ -2279,7 +2297,7 @@ function runMigrations(saved) {
         )
       )
     )
-  ))))));
+  )))))));
 }
 
 const APP_STATE_TABLE = "app_state";
@@ -6334,6 +6352,9 @@ function SyllabusPage() {
   const { state, api, go } = useApp();
   const [filters, setFilters] = useState({ position: "", situation: "", structure: "" });
   const [draft, setDraft] = useState({ position: "", situation: "", structure: "" });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [jumpItemId, setJumpItemId] = useState(null);
 
   const order = state.categoryOrder;
   const positionOptions = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
@@ -6352,6 +6373,23 @@ function SyllabusPage() {
 
   const hasFilters = !!(filters.position || filters.situation || filters.structure);
 
+  const searchQ = searchQuery.trim().toLowerCase();
+  const searchResults = useMemo(() => {
+    if (!searchQ) return [];
+    return state.syllabus
+      .filter((i) => !i.retired && i.name.toLowerCase().includes(searchQ))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 12);
+  }, [searchQ, state.syllabus]);
+
+  function pickSearchResult(item) {
+    setFilters({ position: "", situation: "", structure: "" });
+    setDraft({ position: "", situation: "", structure: "" });
+    setJumpItemId(item.id);
+    setSearchQuery("");
+    setSearchOpen(false);
+  }
+
   function exportCsv() {
     const rows = [["Structure", "Position", "Situation", "Name", "Cues / Progression", "Why", "Common Errors"]];
     for (const i of [...state.syllabus].sort((a, b) => a.order - b.order)) {
@@ -6368,6 +6406,30 @@ function SyllabusPage() {
       <div className="hdr">
         <h1 className="b" style={{ fontSize: 17 }}>Playbook</h1>
         <div className="row gap2 wrapf">
+          <div style={{ position: "relative" }}>
+            <input
+              className="inp"
+              placeholder="Search Concepts/Skills…"
+              style={{ maxWidth: 220 }}
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setSearchOpen(true); }}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => setTimeout(() => setSearchOpen(false), 150)}
+            />
+            {searchOpen && searchQ && (
+              <div className="search-results" style={{ position: "absolute", top: "100%", right: 0, marginTop: 4 }}>
+                {searchResults.length === 0 && <div className="pad muted xs">No matches.</div>}
+                {searchResults.map((item) => (
+                  <button key={item.id} className="search-result" onMouseDown={() => pickSearchResult(item)}>
+                    <span className="sb">{item.name}</span>
+                    <span className="muted" style={{ display: "block", fontSize: 11 }}>
+                      {[item.position, item.situation].filter(Boolean).join(" › ")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <ImportExport
             label="Playbook"
             onExport={exportCsv}
@@ -6417,6 +6479,7 @@ function SyllabusPage() {
         situationOrder={situationOptions}
         hasFilters={hasFilters}
         onClearFilters={() => { setDraft({ position: "", situation: "", structure: "" }); setFilters({ position: "", situation: "", structure: "" }); }}
+        jumpItemId={jumpItemId}
       />
     </div>
   );
@@ -6425,12 +6488,24 @@ function SyllabusPage() {
 const positionOf = (item) => item.position;
 const situationOf = (item) => item.situation || GENERAL;
 
-function SyllabusFlyout({ items, positionOrder, situationOrder, hasFilters, onClearFilters }) {
+function SyllabusFlyout({ items, positionOrder, situationOrder, hasFilters, onClearFilters, jumpItemId }) {
   const { state } = useApp();
   const [sel1, setSel1] = useState(null);
   const [sel2, setSel2] = useState(null);
   const [selItemId, setSelItemId] = useState(null);
   const [panel, setPanel] = useState("detail");
+
+  // A Playbook search pick lands here with an item id — jump straight to
+  // its Position/Situation branch and open its detail panel.
+  useEffect(() => {
+    if (!jumpItemId) return;
+    const item = state.syllabus.find((i) => i.id === jumpItemId);
+    if (!item) return;
+    setSel1(positionOf(item));
+    setSel2(situationOf(item));
+    setSelItemId(item.id);
+    setPanel("detail");
+  }, [jumpItemId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const situations = useMemo(
     () => [...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))].sort(),
@@ -6452,7 +6527,7 @@ function SyllabusFlyout({ items, positionOrder, situationOrder, hasFilters, onCl
 
   const itemsInBranch = useMemo(() => {
     if (!sel1 || !sel2) return [];
-    return items.filter((i) => positionOf(i) === sel1 && situationOf(i) === sel2).sort((a, b) => a.order - b.order);
+    return items.filter((i) => positionOf(i) === sel1 && situationOf(i) === sel2).sort((a, b) => a.name.localeCompare(b.name));
   }, [items, sel1, sel2]);
 
   const selectedItem = state.syllabus.find((i) => i.id === selItemId) || null;
