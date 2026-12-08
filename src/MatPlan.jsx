@@ -160,6 +160,9 @@ const CSS = `
 }
 .prow-grid { display: grid; grid-template-columns: 120px 1.1fr 1.3fr 80px; gap: 12px; align-items: start; }
 .prow-dur { text-align: right; white-space: nowrap; }
+.fixbtn { padding: 2px 6px; margin-left: 6px; vertical-align: middle; opacity: .45; }
+.prow:hover .fixbtn, .fixbtn:focus-visible { opacity: 1; }
+.fixbtn svg { width: 12px; height: 12px; }
 .prow-dur .inp { width: 52px; text-align: right; display: inline-block; }
 @media (max-width: 760px) {
   .pflow-head-row { display: none; }
@@ -5179,7 +5182,7 @@ function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
  * an ad-hoc, not-in-the-playbook skill, exactly as a plain text field
  * always has — there's no separate "add from playbook" step anymore.
  */
-function SkillConceptField({ value, options, onChangeText, onPick, onBlur }) {
+function SkillConceptField({ value, options, onChangeText, onPick, onBlur, autoFocus, onKeyDown }) {
   const [open, setOpen] = useState(false);
 
   const filtered = useMemo(() => {
@@ -5205,6 +5208,8 @@ function SkillConceptField({ value, options, onChangeText, onPick, onBlur }) {
         onChange={(e) => { onChangeText(e.target.value); setOpen(true); }}
         onFocus={() => setOpen(true)}
         onBlur={() => { setOpen(false); onBlur(); }}
+        autoFocus={autoFocus}
+        onKeyDown={onKeyDown}
       />
       {/* Same print-pipeline quirk as the category <select> below — a live
           <input>'s text prints in native widget blue regardless of CSS. */}
@@ -5683,6 +5688,33 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
     setAdHocLabel("");
   }
 
+  // "Fix" mode: corrects which skill/concept a row points at — works on
+  // locked (reconciled) practices too, since it's a naming correction rather
+  // than a change to the plan. Picking from the dropdown relinks the row;
+  // typing a new name links to (or creates) a Playbook item of that name,
+  // the same way a typed label does while building a plan. Enter saves,
+  // Escape cancels.
+  const currentName = item ? item.name : (row.adHocLabel || "");
+  const [fixing, setFixing] = useState(false);
+  const [fixLabel, setFixLabel] = useState("");
+  const fixCancelled = useRef(false);
+
+  function startFix() {
+    fixCancelled.current = false;
+    setFixLabel(currentName);
+    setFixing(true);
+  }
+  function commitFix() {
+    setFixing(false);
+    if (fixCancelled.current) return;
+    const label = fixLabel.trim();
+    if (!label || label === currentName.trim()) return;
+    api.resolveAdHocToPlaybook(practiceId, row.id, {
+      category: row.category, durationMin: row.durationMin, outcomes: row.outcomes,
+      label, teachingCues: row.teachingCues || "",
+    });
+  }
+
   function toggleOutcome(o) {
     const current = row.outcomes || [];
     const next = current.includes(o) ? current.filter((x) => x !== o) : [...current, o];
@@ -5711,9 +5743,32 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
         )}
 
         <div>
-          {item ? (
+          {fixing ? (
+            <div className="no-print">
+              <SkillConceptField
+                value={fixLabel}
+                options={leafOptions}
+                onChangeText={setFixLabel}
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                  if (e.key === "Escape") { fixCancelled.current = true; e.currentTarget.blur(); }
+                }}
+                onPick={(id) => {
+                  fixCancelled.current = true; // the pick is the save; skip the blur's typed-name save
+                  if (!item || item.id !== id) api.setRowSyllabusItem(practiceId, row.id, id);
+                  setFixing(false);
+                }}
+                onBlur={commitFix}
+              />
+              <span className="muted tiny" style={{ display: "block", marginTop: 2 }}>
+                Pick a Playbook skill or type a name · Enter to save · Esc to cancel
+              </span>
+            </div>
+          ) : item ? (
             <>
               <span className="sb prow-name">{item.name}</span>
+              <button type="button" className="btn btn-ghost btn-sm iconbtn no-print fixbtn" title="Change skill / concept" aria-label="Change skill / concept" onClick={startFix}><PencilIcon /></button>
               <span className="muted tiny no-print" style={{ display: "block" }}>
                 {[item.position, item.situation].filter(Boolean).join(" › ")}
               </span>
@@ -5747,7 +5802,10 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
               )}
             </>
           ) : (
-            <span className="sb prow-name">{adHocLabel || "(untitled)"}</span>
+            <>
+              <span className="sb prow-name">{adHocLabel || "(untitled)"}</span>
+              <button type="button" className="btn btn-ghost btn-sm iconbtn no-print fixbtn" title="Change skill / concept" aria-label="Change skill / concept" onClick={startFix}><PencilIcon /></button>
+            </>
           )}
         </div>
 
