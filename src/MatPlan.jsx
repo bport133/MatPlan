@@ -376,6 +376,8 @@ const CSS = `
 .rte-btn.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .rte-content { min-height: 30px; padding: .35rem .6rem; font-size: .875rem; color: var(--text); outline: none; }
 .rte-content ul, .rte-readonly ul { list-style: disc; margin: 4px 0; padding-left: 20px; }
+.rich ul, .rich ol { list-style: disc; margin: 4px 0; padding-left: 20px; }
+.rich p, .rich div { margin: 0; }
 .rte-readonly { padding: .5rem .6rem; background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; }
 
 /*
@@ -1300,12 +1302,60 @@ function escapeHtml(text) {
     .replace(/>/g, "&gt;");
 }
 
+/* ---- Rich text for Playbook fields (Why, Common Errors, cues) ----
+ * Stored as the same small HTML the practice-plan Teaching Cues editor
+ * produces. Older entries are plain text, so everything that reads these
+ * fields accepts either. */
+const isHtml = (s) => /<\/?(b|i|u|strong|em|ul|ol|li|br|p|div|span)\b[^>]*>/i.test(String(s || ""));
+const RICH_ALLOWED = new Set(["B", "I", "U", "STRONG", "EM", "UL", "OL", "LI", "BR", "P", "DIV"]);
+/** Keeps only the formatting tags the editor makes; drops every attribute. */
+function sanitizeRich(html) {
+  if (typeof DOMParser === "undefined") return escapeHtml(stripHtml(html));
+  const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html");
+  const clean = (node) => {
+    let out = "";
+    for (const ch of node.childNodes) {
+      if (ch.nodeType === 3) out += escapeHtml(ch.textContent);
+      else if (ch.nodeType === 1) {
+        const inner = clean(ch);
+        const tag = ch.tagName;
+        if (tag === "BR") out += "<br>";
+        else if (RICH_ALLOWED.has(tag)) out += `<${tag.toLowerCase()}>${inner}</${tag.toLowerCase()}>`;
+        else out += inner;
+      }
+    }
+    return out;
+  };
+  return clean(doc.body.firstChild);
+}
+/** Plain text (older entries) or editor HTML → safe HTML for display/editing. */
+function toRichHtml(v) {
+  if (!v) return "";
+  return isHtml(v) ? sanitizeRich(v) : escapeHtml(v).replace(/\n/g, "<br>");
+}
+const isBlankRich = (v) => stripHtml(v).trim() === "";
+/** Editor HTML → stored value: null when empty, so "Why"/"Common Errors" headings stay hidden. */
+const richOrNull = (v) => (isBlankRich(v) ? null : (isHtml(v) ? sanitizeRich(v) : String(v).trim()));
+/** A bulleted editor value → one cue per bullet (or per line when not bulleted). */
+function richToCueList(html) {
+  if (!html) return [];
+  if (typeof DOMParser !== "undefined" && /<li\b/i.test(html)) {
+    const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+    return [...doc.querySelectorAll("li")].map((li) => sanitizeRich(li.innerHTML).replace(/(<br>)+$/, "")).filter((c) => !isBlankRich(c));
+  }
+  return String(html).split(/<br\s*\/?>|<\/div>|<\/p>|\n/i).map((c) => sanitizeRich(c)).filter((c) => !isBlankRich(c));
+}
+/** Read-only rendering of a Playbook rich-text value. */
+function RichText({ value, className = "xs", style }) {
+  return <div className={`${className} rich`} style={style} dangerouslySetInnerHTML={{ __html: toRichHtml(value) }} />;
+}
+
 /** A playbook item's cues as the bullet-list HTML a Teaching Cues field
  * (RichTextEditor) actually renders — matching the <ul><li> that field's
  * own "Bullet list" button produces, instead of one pipe-separated line. */
 function cuesToHtml(cues) {
   if (!cues || cues.length === 0) return "";
-  return `<ul>${cues.map((c) => `<li>${escapeHtml(c.text)}</li>`).join("")}</ul>`;
+  return `<ul>${cues.map((c) => `<li>${toRichHtml(c.text)}</li>`).join("")}</ul>`;
 }
 
 /** Shared by resolveAdHocToPlaybook and resolveAllAdHocToPlaybook: finds an
@@ -2639,11 +2689,11 @@ function makeApi(update) {
             structure: input.structure || null,
             name: input.name.trim(),
             order: nextOrder(s.syllabus),
-            why: input.why.trim() || null,
-            commonErrors: input.commonErrors.trim() || null,
+            why: richOrNull(input.why),
+            commonErrors: richOrNull(input.commonErrors),
             cues: input.cues
-              .map((c) => c.trim())
-              .filter(Boolean)
+              .map((c) => (isHtml(c) ? c : c.trim()))
+              .filter((c) => !isBlankRich(c))
               .map((text, i) => ({ id: uid(), order: i, text })),
           },
         ],
@@ -2656,8 +2706,8 @@ function makeApi(update) {
         position: input.position.trim(),
         structure: input.structure || null,
         name: input.name.trim(),
-        why: input.why.trim() || null,
-        commonErrors: input.commonErrors.trim() || null,
+        why: richOrNull(input.why),
+        commonErrors: richOrNull(input.commonErrors),
       });
     },
     deleteItem(id) {
@@ -5162,7 +5212,7 @@ function SkillsTrackerPage() {
   );
 }
 
-function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
+function RichTextEditor({ value, onChange, onBlur, autoBullet, noList, autoFocus }) {
   const ref = useRef(null);
   const lastValue = useRef(null);
   const [active, setActive] = useState({});
@@ -5243,8 +5293,12 @@ function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
     { cmd: "bold", label: "B", title: "Bold" },
     { cmd: "italic", label: "I", title: "Italic" },
     { cmd: "underline", label: "U", title: "Underline" },
-    { cmd: "insertUnorderedList", label: "•", title: "Bullet list" },
+    ...(noList ? [] : [{ cmd: "insertUnorderedList", label: "•", title: "Bullet list" }]),
   ];
+
+  useEffect(() => {
+    if (autoFocus && ref.current) ref.current.focus();
+  }, []);
 
   return (
     <div className="rte">
@@ -5582,7 +5636,7 @@ function PracticeEditor({ practiceId }) {
         r.durationMin,
         item ? item.name : r.adHocLabel || "",
         item ? [item.position, item.situation].filter(Boolean).join(" > ") : "",
-        item ? item.cues.map((c) => c.text).join(" | ") : "",
+        item ? item.cues.map((c) => stripHtml(c.text)).join(" | ") : "",
         stripHtml(r.teachingCues),
         (r.outcomes || []).map((o) => OUTCOME_LABEL[o]).join(" | "),
       ]);
@@ -6739,7 +6793,7 @@ function SyllabusPage() {
     for (const i of [...state.syllabus].sort((a, b) => a.order - b.order)) {
       rows.push([
         i.structure || "", i.position, i.situation || "", i.name,
-        i.cues.map((c) => c.text).join(" | "), i.why || "", i.commonErrors || "",
+        i.cues.map((c) => stripHtml(c.text)).join(" | "), stripHtml(i.why), stripHtml(i.commonErrors),
       ]);
     }
     download("syllabus.csv", toCsv(rows));
@@ -6986,13 +7040,10 @@ function NewItemForm({ defaultSituation, defaultPosition, situations, positions,
   const [why, setWhy] = useState("");
   const [commonErrors, setCommonErrors] = useState("");
   const [cuesText, setCuesText] = useState("");
-  const whyRef = useAutoGrow(why);
-  const commonErrorsRef = useAutoGrow(commonErrors);
-  const cuesTextRef = useAutoGrow(cuesText);
 
   function submit() {
     if (!position.trim() || !name.trim()) return;
-    const id = api.createItem({ situation, position, structure, name, why, commonErrors, cues: cuesText.split("\n") });
+    const id = api.createItem({ situation, position, structure, name, why, commonErrors, cues: richToCueList(cuesText) });
     onCreated(id, situation.trim(), position.trim());
   }
 
@@ -7010,11 +7061,11 @@ function NewItemForm({ defaultSituation, defaultPosition, situations, positions,
         </Field>
         <StructureSelect value={structure} onChange={setStructure} />
         <Field label="Name"><input className="inp" placeholder="Concept / skill name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-        <Field label="Cues / Progression (one per line)">
-          <textarea ref={cuesTextRef} className="inp" style={{ minHeight: 70 }} value={cuesText} onChange={(e) => setCuesText(e.target.value)} />
+        <Field label="Cues / Progression (one bullet per cue)">
+          <RichTextEditor value={cuesText} onChange={setCuesText} autoBullet />
         </Field>
-        <Field label="Why"><textarea ref={whyRef} className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
-        <Field label="Common Errors"><textarea ref={commonErrorsRef} className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
+        <Field label="Why"><RichTextEditor value={why} onChange={setWhy} /></Field>
+        <Field label="Common Errors"><RichTextEditor value={commonErrors} onChange={setCommonErrors} /></Field>
         <div className="row gap2">
           <button className="btn btn-g btn-sm" disabled={!position.trim() || !name.trim()} onClick={submit}>Create</button>
           <button className="btn btn-ghost btn-sm" onClick={onCancel}>Cancel</button>
@@ -7030,10 +7081,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
   const [position, setPosition] = useState(item.position);
   const [structure, setStructure] = useState(item.structure || "");
   const [name, setName] = useState(item.name);
-  const [why, setWhy] = useState(item.why || "");
-  const [commonErrors, setCommonErrors] = useState(item.commonErrors || "");
-  const whyRef = useAutoGrow(why);
-  const commonErrorsRef = useAutoGrow(commonErrors);
+  const [why, setWhy] = useState(toRichHtml(item.why));
+  const [commonErrors, setCommonErrors] = useState(toRichHtml(item.commonErrors));
   const [addingCue, setAddingCue] = useState(false);
   const [cueDraft, setCueDraft] = useState("");
 
@@ -7050,8 +7099,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
   }
 
   function submitCue() {
-    if (!cueDraft.trim()) return;
-    api.addCue(item.id, cueDraft.trim());
+    if (isBlankRich(cueDraft)) return;
+    api.addCue(item.id, sanitizeRich(cueDraft));
     setCueDraft("");
     setAddingCue(false);
   }
@@ -7071,8 +7120,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
           </Field>
           <StructureSelect value={structure} onChange={setStructure} />
           <Field label="Name"><input className="inp" placeholder="Concept / skill name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Why"><textarea ref={whyRef} className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
-          <Field label="Common Errors"><textarea ref={commonErrorsRef} className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
+          <Field label="Why"><RichTextEditor value={why} onChange={setWhy} /></Field>
+          <Field label="Common Errors"><RichTextEditor value={commonErrors} onChange={setCommonErrors} /></Field>
           <div className="row gap2">
             <button className="btn btn-g btn-sm" onClick={save}>Save</button>
             <button className="btn btn-ghost btn-sm" onClick={onCancelEdit}>Cancel</button>
@@ -7107,31 +7156,25 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
       {!addingCue ? (
         <button className="btn btn-ghost btn-sm" onClick={() => setAddingCue(true)}>+ Cue</button>
       ) : (
-        <div className="row gap2 wrapf" style={{ marginBottom: 8 }}>
-          <input
-            className="inp"
-            style={{ maxWidth: 220 }}
-            placeholder="Coaching cue text"
-            value={cueDraft}
-            onChange={(e) => setCueDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submitCue()}
-            autoFocus
-          />
-          <button className="btn btn-g btn-sm" onClick={submitCue}>Add</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setAddingCue(false)}>Cancel</button>
+        <div className="grid" style={{ gap: 6, marginBottom: 8 }}>
+          <RichTextEditor value={cueDraft} onChange={setCueDraft} noList autoFocus />
+          <div className="row gap2">
+            <button className="btn btn-g btn-sm" onClick={submitCue}>Add</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setCueDraft(""); setAddingCue(false); }}>Cancel</button>
+          </div>
         </div>
       )}
 
       {item.why && (
         <>
           <div className="seclbl" style={{ marginTop: 10, marginBottom: 4 }}>Why</div>
-          <p className="xs">{item.why}</p>
+          <RichText value={item.why} />
         </>
       )}
       {item.commonErrors && (
         <>
           <div className="seclbl" style={{ marginTop: 10, marginBottom: 4 }}>Common Errors</div>
-          <p className="xs">{item.commonErrors}</p>
+          <RichText value={item.commonErrors} />
         </>
       )}
     </div>
@@ -7141,7 +7184,7 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
 function CueRow({ itemId, cue }) {
   const { api } = useApp();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(cue.text);
+  const [draft, setDraft] = useState(toRichHtml(cue.text));
 
   return (
     <li className="row gap2 wrapf" style={{ padding: "2px 0" }}>
@@ -7153,26 +7196,28 @@ function CueRow({ itemId, cue }) {
               check, so a long cue got bumped to its own line below an orphaned
               bullet, with Edit pushed below that. A 0 basis with grow: 1 makes it
               fill the line instead and wrap its text in place. */}
-          <span className="xs" style={{ flex: "1 1 0%", minWidth: 0 }}>{cue.text}</span>
+          <RichText value={cue.text} style={{ flex: "1 1 0%", minWidth: 0 }} />
           <button className="btn btn-ghost btn-sm" onClick={() => setEditing(true)}>Edit</button>
         </>
       ) : (
         <>
-          <input className="inp" style={{ maxWidth: 200 }} placeholder="Coaching cue" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <div style={{ flex: "1 1 100%", minWidth: 0 }}>
+            <RichTextEditor value={draft} onChange={setDraft} noList autoFocus />
+          </div>
           <button
             className="btn btn-g btn-sm"
             onClick={() => {
               // Saving it blank would leave a bulleted row with no text and no
               // way to tell what it was — clearing it and saving reads as "get
               // rid of this," so treat it as a delete instead.
-              if (draft.trim()) api.updateCue(itemId, cue.id, draft.trim());
+              if (!isBlankRich(draft)) api.updateCue(itemId, cue.id, sanitizeRich(draft));
               else api.deleteCue(itemId, cue.id);
               setEditing(false);
             }}
           >
             Save
           </button>
-          <button className="btn btn-ghost btn-sm" onClick={() => { setDraft(cue.text); setEditing(false); }}>Cancel</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => { setDraft(toRichHtml(cue.text)); setEditing(false); }}>Cancel</button>
           <button className="btn btn-ghost btn-sm iconbtn" onClick={() => api.deleteCue(itemId, cue.id)}>Delete</button>
         </>
       )}
