@@ -252,6 +252,13 @@ const CSS = `
 
 .mp table { width: 100%; border-collapse: collapse; font-size: 15px; }
 .mp th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 700; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.mp th.sortable { padding: 0; }
+.mp th.sortable > button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 16px; cursor: pointer; user-select: none; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
+.mp th.sortable > button:hover { color: var(--text); }
+.mp th.sortable > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mp th.sortable .sort-ind { font-size: 10px; opacity: .35; }
+.mp th.sortable.sorted { color: var(--text); }
+.mp th.sortable.sorted .sort-ind { opacity: 1; color: var(--accent); }
 .mp td { padding: 8px 16px; }
 .mp tbody tr:hover { background: rgba(255,255,255,.03); }
 
@@ -4943,11 +4950,49 @@ function SkillsTrackerPage() {
       });
   }, [state.practices, teamId, season, byId, positionRank]);
 
+  // Column sorting. Default (Category ↑) matches the built-in order above.
+  // Date columns sort by the earliest date in that column; rows with no date
+  // ("—") always sink to the bottom regardless of direction.
+  const [sort, setSort] = useState({ key: "position", dir: "asc" });
+  const sortedRows = useMemo(() => {
+    const mul = sort.dir === "asc" ? 1 : -1;
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    return [...rows].sort((a, b) => {
+      let c = 0;
+      if (sort.key === "name") c = byName(a, b);
+      else if (sort.key === "position") {
+        c = (positionRank.get(a.position) ?? 999) - (positionRank.get(b.position) ?? 999);
+        if (c === 0) return byName(a, b);
+      } else {
+        const da = a[sort.key][0], db = b[sort.key][0];
+        if (!da && !db) return byName(a, b);
+        if (!da) return 1;
+        if (!db) return -1;
+        c = da < db ? -1 : da > db ? 1 : 0;
+        if (c === 0) return byName(a, b);
+      }
+      return c * mul;
+    });
+  }, [rows, sort, positionRank]);
+  const toggleSort = (key) =>
+    setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+  const sortTh = (k, children) => {
+    const on = sort.key === k;
+    return (
+      <th className={`sortable${on ? " sorted" : ""}`} aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+        <button type="button" onClick={() => toggleSort(k)}>
+          {children}
+          <span className="sort-ind" aria-hidden="true">{on ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+        </button>
+      </th>
+    );
+  };
+
   const fmtCell = (dates) => (dates.length ? dates.map(fmtTrackerDate).join(", ") : "—");
 
   function exportCsv() {
     const out = [["Skill / Drill", "Category", "Taught", "Reviewed", "Drilled"]];
-    for (const r of rows) out.push([r.name, r.position, fmtCell(r.taught), fmtCell(r.reviewed), fmtCell(r.drilled)]);
+    for (const r of sortedRows) out.push([r.name, r.position, fmtCell(r.taught), fmtCell(r.reviewed), fmtCell(r.drilled)]);
     download(`skills-tracker-${(teamName(teamId) || "team").replace(/\s+/g, "-")}-${seasonLabel(season)}.csv`, toCsv(out));
   }
 
@@ -4973,10 +5018,16 @@ function SkillsTrackerPage() {
       <div className="card" style={{ overflowX: "auto" }}>
         <table>
           <thead>
-            <tr><th>Skill / Drill</th><th>Category</th><th>Taught</th><th>Reviewed</th><th>Drilled</th></tr>
+            <tr>
+              {sortTh("name", "Skill / Drill")}
+              {sortTh("position", "Category")}
+              {sortTh("taught", "Taught")}
+              {sortTh("reviewed", "Reviewed")}
+              {sortTh("drilled", "Drilled")}
+            </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {sortedRows.map((r) => (
               <tr key={(r.position || "") + "|" + r.name}>
                 <td className="sb">{r.name}</td>
                 <td className="muted xs">{r.position}</td>
