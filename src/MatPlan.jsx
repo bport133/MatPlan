@@ -2327,27 +2327,67 @@ const DOCUMENTS_BUCKET = "documents";
  * shape and the same in-memory state tree.
  */
 function usePersistentState() {
-  const [state, setState] = useState(null);
+  const [state, setStateRaw] = useState(null);
   const [loaded, setLoaded] = useState(false);
-  const dirty = useRef(false);
-  // Every local edit stamps the state it produces with a monotonic `_rev`
-  // (see update() below) and a realtime echo is only applied if its own
-  // `_rev` is at least as new as the highest one we've produced or already
-  // applied. This guards against out-of-order delivery, not just an edit
-  // still "in flight": Realtime's WebSocket push and our own upsert()'s
-  // REST response race independently, so an older save's echo can easily
-  // arrive *after* a newer save's — a plain "is anything pending" flag
-  // (what this used to be) can't tell old from new once two saves overlap,
-  // and briefly applying the older one is exactly what looked like a
-  // just-added row flashing off before the correct data reasserted itself.
-  // Comparing the payload's own `_rev` instead makes the check correct
-  // regardless of arrival order.
+  // stateRef always holds the newest state synchronously, so the save loop
+  // and the edit queue below never disagree about what's been applied.
+  const stateRef = useRef(null);
+  const setState = (next) => { stateRef.current = next; setStateRaw(next); };
+  const dirty = useRef(false); // localStorage mode only
+  // Every state carries a monotonic `_rev`. lastRev is the highest one seen
+  // anywhere (used to mint new ones); baseRev is the rev of the newest
+  // *server-confirmed* state our local copy is built on.
   const lastRev = useRef(0);
+  const baseRev = useRef(0);
+  // Local edits (the update() functions themselves) not yet confirmed saved.
+  // The whole app state is saved as one row, so a copy that fell behind —
+  // another tab, a phone, a laptop that slept and missed Realtime pushes —
+  // used to upsert its stale snapshot and silently undo everyone else's
+  // newer changes (e.g. Playbook items re-filed out of "Uncategorized"
+  // snapping back). Instead, whenever the server turns out to be newer
+  // than our base, we take the server's state and replay just our own
+  // pending edits on top of it.
+  const pending = useRef([]);
+  // Revs of saves this client sent, so their Realtime echoes aren't
+  // mistaken for someone else's edit (and replayed onto twice).
+  const ownRevs = useRef(new Set());
+  const saving = useRef(false);
   const { user } = useAuth();
+  const userRef = useRef(user);
+  userRef.current = user;
   const nextRev = () => {
     const rev = Math.max(Date.now(), lastRev.current + 1);
     lastRev.current = rev;
     return rev;
+  };
+  const seeRev = (rev) => { if (rev > lastRev.current) lastRev.current = rev; };
+
+  const replay = (base, fns) => {
+    let s = base;
+    for (const fn of fns) {
+      try { s = fn(s); } catch (err) { console.error("Skipped an edit that no longer applies:", err); }
+    }
+    return s;
+  };
+
+  /** Adopts a server state newer than our base, keeping our unsaved edits. */
+  const adoptServer = (incoming) => {
+    const incomingRev = (incoming && incoming._rev) || 0;
+    seeRev(incomingRev);
+    if (ownRevs.current.has(incomingRev)) {
+      if (incomingRev > baseRev.current) baseRev.current = incomingRev;
+      return;
+    }
+    if (incomingRev <= baseRev.current) return; // old, duplicate, or out of order
+    baseRev.current = incomingRev;
+    if (pending.current.length === 0) setState(incoming);
+    else setState({ ...replay(incoming, pending.current), _rev: nextRev() });
+  };
+
+  const fetchServer = async () => {
+    const { data, error } = await supabase.from(APP_STATE_TABLE).select("data").eq("id", APP_STATE_ROW_ID).maybeSingle();
+    if (error) throw error;
+    return data ? data.data : null;
   };
 
   useEffect(() => {
@@ -2382,32 +2422,33 @@ function usePersistentState() {
     }
 
     (async () => {
-      const { data, error } = await supabase
-        .from(APP_STATE_TABLE)
-        .select("data")
-        .eq("id", APP_STATE_ROW_ID)
-        .maybeSingle();
-      if (cancelled) return;
-      if (error) {
+      let next;
+      try {
+        next = await fetchServer();
+      } catch (error) {
+        if (cancelled) return;
         console.error("Failed to load shared state:", error);
         setState(seedState());
         setLoaded(true);
         return;
       }
-      let next = data ? data.data : null;
+      if (cancelled) return;
       if (!next || !next.syllabus) {
-        next = seedState();
+        next = { ...seedState(), _rev: nextRev() };
+        ownRevs.current.add(next._rev);
+        baseRev.current = next._rev;
         await supabase
           .from(APP_STATE_TABLE)
           .upsert({ id: APP_STATE_ROW_ID, data: next, updated_by: user?.email || null });
       } else {
+        baseRev.current = next._rev || 0;
+        seeRev(baseRev.current);
         const before = next;
         next = runMigrations(next);
-        // See the matching comment in the localStorage branch above — a
-        // migration that creates new persistent records (ids and all) must
-        // be saved right away, not left for the next real edit to flush.
+        // A migration that creates new persistent records (ids and all)
+        // must be saved right away, not left for the next real edit.
         if (next !== before) {
-          dirty.current = true;
+          pending.current.push(runMigrations);
           next = { ...next, _rev: nextRev() };
         }
       }
@@ -2416,6 +2457,21 @@ function usePersistentState() {
       setLoaded(true);
     })();
 
+    // Catch up whenever this copy might have missed Realtime pushes: on
+    // (re)subscribing after a dropped connection, and when the tab or app
+    // comes back to the foreground after sleeping.
+    const catchUp = async () => {
+      if (cancelled || !stateRef.current) return;
+      try {
+        const server = await fetchServer();
+        if (!cancelled && server) adoptServer(server);
+      } catch (err) { /* offline — the next save re-checks */ }
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") catchUp(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", catchUp);
+    window.addEventListener("online", catchUp);
+
     const channel = supabase
       .channel("app_state_changes")
       .on(
@@ -2423,48 +2479,76 @@ function usePersistentState() {
         { event: "UPDATE", schema: "public", table: APP_STATE_TABLE, filter: `id=eq.${APP_STATE_ROW_ID}` },
         (payload) => {
           const incoming = payload.new && payload.new.data;
-          if (!incoming) return;
-          // Drop anything older than the newest revision we've produced or
-          // already applied — an echo of our own save, a duplicate, or a
-          // stale delivery that lost the race with a newer one. Only a
-          // payload at least that new (our own latest save landing, or a
-          // genuinely newer edit from another coach) gets applied.
-          const incomingRev = incoming._rev || 0;
-          if (incomingRev < lastRev.current) return;
-          lastRev.current = incomingRev;
-          setState(incoming);
+          if (incoming) adoptServer(incoming);
         }
       )
-      .subscribe();
+      .subscribe((status) => { if (status === "SUBSCRIBED") catchUp(); });
 
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", catchUp);
+      window.removeEventListener("online", catchUp);
       supabase.removeChannel(channel);
     };
   }, []);
 
+  /** Saves pending edits, first rebasing them onto the server if it moved on. */
+  const flush = React.useCallback(async () => {
+    if (saving.current || pending.current.length === 0) return;
+    saving.current = true;
+    try {
+      let server = null;
+      try { server = await fetchServer(); } catch (err) { /* fall through and try the save anyway */ }
+      if (server) {
+        const serverRev = server._rev || 0;
+        seeRev(serverRev);
+        if (serverRev > baseRev.current && !ownRevs.current.has(serverRev)) {
+          baseRev.current = serverRev;
+          setState({ ...replay(server, pending.current), _rev: nextRev() });
+        }
+      }
+      const n = pending.current.length;
+      const toSave = stateRef.current;
+      ownRevs.current.add(toSave._rev);
+      const { error } = await supabase
+        .from(APP_STATE_TABLE)
+        .upsert({ id: APP_STATE_ROW_ID, data: toSave, updated_at: new Date().toISOString(), updated_by: userRef.current?.email || null });
+      if (error) {
+        console.error("Failed to save shared state:", error);
+      } else {
+        if (toSave._rev > baseRev.current) baseRev.current = toSave._rev;
+        pending.current.splice(0, n);
+      }
+    } finally {
+      saving.current = false;
+    }
+    // Edits made while that save was in flight go out next.
+    if (pending.current.length) setTimeout(() => flush(), 350);
+  }, []);
+
   useEffect(() => {
-    if (!loaded || !state || !dirty.current) return;
-    const t = setTimeout(async () => {
-      if (!supabaseEnabled) {
+    if (!loaded || !state) return;
+    if (!supabaseEnabled) {
+      if (!dirty.current) return;
+      const t = setTimeout(() => {
         try {
           const p = window.storage.set(STORAGE_KEY, JSON.stringify(state));
           if (p && p.catch) p.catch(() => {});
         } catch (err) { /* storage unavailable — session-only */ }
-        return;
-      }
-      const { error } = await supabase
-        .from(APP_STATE_TABLE)
-        .upsert({ id: APP_STATE_ROW_ID, data: state, updated_at: new Date().toISOString(), updated_by: user?.email || null });
-      if (error) console.error("Failed to save shared state:", error);
-    }, 350);
+      }, 350);
+      return () => clearTimeout(t);
+    }
+    if (pending.current.length === 0) return;
+    const t = setTimeout(() => flush(), 350);
     return () => clearTimeout(t);
-  }, [state, loaded]);
+  }, [state, loaded, flush]);
 
   const update = React.useCallback((fn) => {
     dirty.current = true;
-    const rev = nextRev();
-    setState((s) => ({ ...fn(s), _rev: rev }));
+    if (supabaseEnabled) pending.current.push(fn);
+    const cur = stateRef.current;
+    setState({ ...fn(cur), _rev: nextRev() });
   }, []);
 
   return { state, update, loaded };
