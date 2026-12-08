@@ -1265,6 +1265,9 @@ function maxYear(years) {
   return parsed.length ? Math.max(...parsed) : 0;
 }
 
+// Case-insensitive, number-aware A–Z ("Tilt 2" before "Tilt 10").
+const alphaCompare = (a, b) => String(a).localeCompare(String(b), undefined, { sensitivity: "base", numeric: true });
+
 // Ordered (listed) values sort by their stored index; everything else falls back to
 // alphabetical and is appended after — "A-Z by default, manual override when needed".
 function sortByCustomOrder(values, orderList) {
@@ -6588,11 +6591,11 @@ function SyllabusPage() {
   const [jumpItemId, setJumpItemId] = useState(null);
 
   const order = state.categoryOrder;
-  const positionOptions = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
-  const situationOptions = sortByCustomOrder(
-    [...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))],
-    order.SITUATION
-  );
+  // The Playbook drill-down (and its filters) is always A–Z — Positions,
+  // Situations, and Concepts/Skills alike — regardless of the custom order
+  // set in Organize Categories (which still drives other screens).
+  const positionOptions = [...new Set(state.syllabus.map((i) => i.position))].sort(alphaCompare);
+  const situationOptions = [...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))].sort(alphaCompare);
   const structureOptions = sortByCustomOrder([...CATEGORIES], order.STRUCTURE);
 
   const items = state.syllabus
@@ -6745,20 +6748,18 @@ function SyllabusFlyout({ items, positionOrder, situationOrder, hasFilters, onCl
   const allPositions = useMemo(() => [...new Set(state.syllabus.map((i) => i.position))].sort(), [state.syllabus]);
 
   const level1Values = useMemo(() => {
-    const set = new Set(items.map(positionOf));
-    return positionOrder.filter((v) => set.has(v));
-  }, [items, positionOrder]);
+    return [...new Set(items.map(positionOf))].sort(alphaCompare);
+  }, [items]);
 
   const level2Values = useMemo(() => {
     if (!sel1) return [];
     const set = new Set(items.filter((i) => positionOf(i) === sel1).map(situationOf));
-    const ordered = situationOrder.filter((v) => set.has(v));
-    return set.has(GENERAL) ? [...ordered, GENERAL] : ordered;
-  }, [items, situationOrder, sel1]);
+    return [...set].sort(alphaCompare);
+  }, [items, sel1]);
 
   const itemsInBranch = useMemo(() => {
     if (!sel1 || !sel2) return [];
-    return items.filter((i) => positionOf(i) === sel1 && situationOf(i) === sel2).sort((a, b) => a.name.localeCompare(b.name));
+    return items.filter((i) => positionOf(i) === sel1 && situationOf(i) === sel2).sort((a, b) => alphaCompare(a.name, b.name));
   }, [items, sel1, sel2]);
 
   const selectedItem = state.syllabus.find((i) => i.id === selItemId) || null;
