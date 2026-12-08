@@ -2582,7 +2582,14 @@ function makeApi(update) {
         syllabus: s.syllabus.filter((x) => x.id !== id),
         practices: s.practices.map((p) => ({
           ...p,
-          rows: p.rows.map((r) => (r.syllabusItemId === id ? { ...r, syllabusItemId: null } : r)),
+          // Keep the deleted item's name on the row as an ad-hoc label —
+          // linking clears adHocLabel, so without this the row would go
+          // "(untitled)" and silently drop out of the Skills Tracker.
+          rows: p.rows.map((r) => {
+            if (r.syllabusItemId !== id) return r;
+            const gone = s.syllabus.find((x) => x.id === id);
+            return { ...r, syllabusItemId: null, adHocLabel: r.adHocLabel || (gone ? gone.name : "") };
+          }),
         })),
       }));
     },
@@ -4928,15 +4935,34 @@ function SkillsTrackerPage() {
   const positionOrder = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
   const positionRank = new Map(positionOrder.map((p, i) => [p, i]));
 
+  const byName = useMemo(() => {
+    const m = new Map();
+    for (const i of state.syllabus) {
+      const k = i.name.trim().toLowerCase();
+      if (!m.has(k)) m.set(k, i);
+    }
+    return m;
+  }, [state.syllabus]);
+
   const rows = useMemo(() => {
     const byItem = new Map();
+    const today = todayStr();
     for (const p of state.practices) {
       if (p.teamId !== teamId || seasonKey(p.date) !== season) continue;
+      // Only practices that have happened (or are today) — a future plan
+      // hasn't taught anything yet.
+      if (p.date > today) continue;
       for (const r of p.rows) {
         const bucket = TRACKER_BUCKET_BY_CATEGORY[r.category];
         if (!bucket) continue;
-        const item = r.syllabusItemId ? byId.get(r.syllabusItemId) : null;
-        const name = item ? item.name : (r.adHocLabel || "").trim();
+        // A row marked Skipped (and not also Done/Modified/Added) didn't happen.
+        const outs = r.outcomes || [];
+        if (outs.includes("SKIPPED") && !outs.some((o) => o === "DONE" || o === "MODIFIED" || o === "ADDED")) continue;
+        // An old unlinked row whose typed name matches a Playbook item counts
+        // toward that item, so it isn't listed twice.
+        const label = (r.adHocLabel || "").trim();
+        const item = r.syllabusItemId ? byId.get(r.syllabusItemId) : (label ? byName.get(label.toLowerCase()) || null : null);
+        const name = item ? item.name : label;
         if (!name) continue;
         const key = item ? `id:${item.id}` : `adhoc:${name.toLowerCase()}`;
         if (!byItem.has(key)) {
@@ -4954,7 +4980,7 @@ function SkillsTrackerPage() {
         const pr = (positionRank.get(a.position) ?? 999) - (positionRank.get(b.position) ?? 999);
         return pr !== 0 ? pr : a.name.localeCompare(b.name);
       });
-  }, [state.practices, teamId, season, byId, positionRank]);
+  }, [state.practices, teamId, season, byId, byName, positionRank]);
 
   // Column sorting. Default (Category ↑) matches the built-in order above.
   // Date columns sort by the earliest date in that column; rows with no date
@@ -5017,7 +5043,7 @@ function SkillsTrackerPage() {
           </div>
         </div>
         <p className="muted xs" style={{ padding: "8px 16px 12px" }}>
-          Every skill/drill {teamName(teamId) || "this team"} has been taught, reviewed, or drilled in Season {seasonLabel(season)}, and every date it happened.
+          Every skill/drill {teamName(teamId) || "this team"} has been taught, reviewed, or drilled in Season {seasonLabel(season)}, and every date it happened. Future practices and rows marked Skipped aren't counted.
         </p>
       </div>
 
