@@ -1280,7 +1280,7 @@ function sortByCustomOrder(values, orderList) {
     if (oa !== undefined && ob !== undefined) return oa - ob;
     if (oa !== undefined) return -1;
     if (ob !== undefined) return 1;
-    return a.localeCompare(b);
+    return alphaCompare(a, b);
   });
 }
 
@@ -2240,7 +2240,10 @@ function migrateFixDoubleEscapedEntities(saved) {
     ? saved.syllabus.map((i) => {
         if (!Array.isArray(i.cues) || i.cues.length === 0) return i;
         const cues = i.cues.map((c) => {
-          if (!c.text || typeof c.text !== "string") return c;
+          // A cue whose text already has a rich-text tag (bold/italic/list/…)
+          // is real HTML — its own entities are correctly escaped content,
+          // not residue, and must be left alone.
+          if (!c.text || typeof c.text !== "string" || isHtml(c.text)) return c;
           const fixed = decodePlainText(c.text);
           return fixed === c.text ? c : { ...c, text: fixed };
         });
@@ -6826,10 +6829,10 @@ function SyllabusPage() {
   const [jumpItemId, setJumpItemId] = useState(null);
 
   const order = state.categoryOrder;
-  // The Playbook drill-down (and its filters) is always A–Z — Positions,
-  // Situations, and Concepts/Skills alike — regardless of the custom order
-  // set in Organize Categories (which still drives other screens).
-  const positionOptions = [...new Set(state.syllabus.map((i) => i.position))].sort(alphaCompare);
+  // Position follows its own fixed coaching order (Neutral/Top/Bottom/Live
+  // Wrestling/Games, then Uncategorized, anything else after); Situation
+  // and Concept/Skill are always plain A–Z.
+  const positionOptions = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
   const situationOptions = [...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))].sort(alphaCompare);
   const structureOptions = sortByCustomOrder([...CATEGORIES], order.STRUCTURE);
 
@@ -6983,8 +6986,9 @@ function SyllabusFlyout({ items, positionOrder, situationOrder, hasFilters, onCl
   const allPositions = useMemo(() => [...new Set(state.syllabus.map((i) => i.position))].sort(), [state.syllabus]);
 
   const level1Values = useMemo(() => {
-    return [...new Set(items.map(positionOf))].sort(alphaCompare);
-  }, [items]);
+    const set = new Set(items.map(positionOf));
+    return positionOrder.filter((v) => set.has(v));
+  }, [items, positionOrder]);
 
   const level2Values = useMemo(() => {
     if (!sel1) return [];
@@ -7300,7 +7304,6 @@ function OrganizeCategoriesPage() {
   const { state, go } = useApp();
   const order = state.categoryOrder;
   const positions = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
-  const situations = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))], order.SITUATION);
   const structures = sortByCustomOrder([...CATEGORIES], order.STRUCTURE);
 
   return (
@@ -7311,13 +7314,12 @@ function OrganizeCategoriesPage() {
           <button className="link xs" onClick={() => go("syllabus")}>← Back to Playbook</button>
         </div>
         <p className="pad muted xs">
-          Values sort A-Z by default. Drag any row to set a custom order — it&apos;s used everywhere Position,
-          Situation, and Structure are shown or filtered.
+          Drag any row to set a custom order for Position and Structure wherever they're shown or filtered.
+          Situation and Concept/Skill always sort A–Z in the Playbook.
         </p>
       </div>
 
       <OrganizeCategoryList field="POSITION" title="Position" initialValues={positions} />
-      <OrganizeCategoryList field="SITUATION" title="Situation" initialValues={situations} />
       <OrganizeCategoryList field="STRUCTURE" title="Structure" labels={CATEGORY_LABEL} initialValues={structures} />
     </div>
   );
