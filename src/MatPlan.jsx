@@ -1787,6 +1787,8 @@ const STORAGE_KEY = "matplan-state";
 const SYLLABUS_REVISION = 6;
 const NUMBERING_REVISION = 1;
 const POSITION_ORDER_REVISION = 1;
+const TEACHING_CUES_BULLET_REVISION = 1;
+const DOUBLE_ESCAPE_FIX_REVISION = 1;
 
 /**
  * Rebuild a saved state's syllabus from the current seed without breaking
@@ -2100,8 +2102,17 @@ function migrateSequentialPracticeNumbers(saved) {
  * list, or a coach's own typed note, which this has no business rewriting.
  */
 function migrateTeachingCuesToBullets(saved) {
-  if (!Array.isArray(saved.practices)) return saved;
-  let changed = false;
+  // Gated by a revision, not just re-run every load: a row's Teaching Cues
+  // with no tag at all (a single unformatted line — valid HTML as-is,
+  // produced by the rich text editor itself) looks identical to the old
+  // plain-text seed this is meant to catch. Re-running this unconditionally
+  // re-escaped that already-correct HTML's own "&amp;" into "&amp;amp;"
+  // every single load, which is exactly what let typing a plain "&" into
+  // Teaching Cues show up on screen as a literal "&amp;" (see
+  // migrateFixDoubleEscapedEntities below, which repairs data this already
+  // corrupted before this gate existed).
+  if (saved.teachingCuesBulletRevision === TEACHING_CUES_BULLET_REVISION) return saved;
+  if (!Array.isArray(saved.practices)) return { ...saved, teachingCuesBulletRevision: TEACHING_CUES_BULLET_REVISION };
   const practices = saved.practices.map((p) => {
     if (!Array.isArray(p.rows) || p.rows.length === 0) return p;
     const rows = p.rows.map((r) => {
@@ -2109,13 +2120,71 @@ function migrateTeachingCuesToBullets(saved) {
       if (!tc || typeof tc !== "string" || /<[a-z][\s\S]*>/i.test(tc)) return r;
       const parts = tc.split("|").map((s) => s.trim()).filter(Boolean);
       if (parts.length === 0) return r;
-      changed = true;
       return { ...r, teachingCues: cuesToHtml(parts.map((text) => ({ text }))) };
     });
     return rows === p.rows ? p : { ...p, rows };
   });
-  if (!changed) return saved;
-  return { ...saved, practices };
+  return { ...saved, practices, teachingCuesBulletRevision: TEACHING_CUES_BULLET_REVISION };
+}
+
+/** Undoes exactly one layer of HTML-entity over-escaping (e.g. "&amp;amp;"
+ * back to "&amp;", which a browser then renders as a plain "&") — the
+ * corruption migrateTeachingCuesToBullets caused every load before it was
+ * revision-gated above. Repairs both a row's Teaching Cues (HTML) and a
+ * Playbook item's own cue text (plain text that can pick up the same
+ * residue via stripHtml when a corrupted row got auto-added to the
+ * Playbook). One-time and gated, since a coach could legitimately want to
+ * display a literal "&amp;" as text going forward and this must never
+ * touch that. */
+function migrateFixDoubleEscapedEntities(saved) {
+  if (saved.doubleEscapeFixRevision === DOUBLE_ESCAPE_FIX_REVISION) return saved;
+  // Teaching Cues is HTML, where "&amp;" is the normal, correct way to
+  // represent a literal "&" — only collapse a nested double-escape
+  // ("&amp;amp;" etc), never a lone, already-correct "&amp;".
+  const unwrapHtml = (s) => {
+    let prev = s;
+    for (let i = 0; i < 5; i++) {
+      const next = prev.replace(/&amp;(nbsp;|amp;|lt;|gt;|quot;|#39;)/g, "&$1");
+      if (next === prev) break;
+      prev = next;
+    }
+    return prev;
+  };
+  // A Playbook item's cue text is plain text, never HTML — any entity
+  // sequence in it at all is leftover residue from stripHtml only partly
+  // unwinding an over-escaped source, so decode every one it finds.
+  const decodePlainText = (s) => {
+    let prev = s;
+    for (let i = 0; i < 5; i++) {
+      const next = prev.replace(/&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;/g, (m) => ENTITIES[m] || m);
+      if (next === prev) break;
+      prev = next;
+    }
+    return prev;
+  };
+  const practices = Array.isArray(saved.practices)
+    ? saved.practices.map((p) => {
+        if (!Array.isArray(p.rows) || p.rows.length === 0) return p;
+        const rows = p.rows.map((r) => {
+          if (!r.teachingCues || typeof r.teachingCues !== "string") return r;
+          const fixed = unwrapHtml(r.teachingCues);
+          return fixed === r.teachingCues ? r : { ...r, teachingCues: fixed };
+        });
+        return rows === p.rows ? p : { ...p, rows };
+      })
+    : saved.practices;
+  const syllabus = Array.isArray(saved.syllabus)
+    ? saved.syllabus.map((i) => {
+        if (!Array.isArray(i.cues) || i.cues.length === 0) return i;
+        const cues = i.cues.map((c) => {
+          if (!c.text || typeof c.text !== "string") return c;
+          const fixed = decodePlainText(c.text);
+          return fixed === c.text ? c : { ...c, text: fixed };
+        });
+        return cues === i.cues ? i : { ...i, cues };
+      })
+    : saved.syllabus;
+  return { ...saved, practices, syllabus, doubleEscapeFixRevision: DOUBLE_ESCAPE_FIX_REVISION };
 }
 
 /** Converts each practice row's old single `outcome` string into an `outcomes` array, so a row can carry more than one status (e.g. "Done" + "Review"). */
@@ -2271,6 +2340,8 @@ function seedState() {
     syllabusRevision: SYLLABUS_REVISION,
     numberingRevision: NUMBERING_REVISION,
     positionOrderRevision: POSITION_ORDER_REVISION,
+    teachingCuesBulletRevision: TEACHING_CUES_BULLET_REVISION,
+    doubleEscapeFixRevision: DOUBLE_ESCAPE_FIX_REVISION,
   };
 }
 
@@ -2278,7 +2349,7 @@ const AppCtx = React.createContext(null);
 const useApp = () => React.useContext(AppCtx);
 
 function runMigrations(saved) {
-  return migratePositionOrder(migrateRowOutcomes(migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
+  return migrateFixDoubleEscapedEntities(migratePositionOrder(migrateRowOutcomes(migrateTeachingCuesToBullets(migrateSequentialPracticeNumbers(migrateDocuments(migrateTeamEvents(
     migrateCompetitionWeighIns(
     migrateWeighInSheetWeightClasses(
       migrateTournamentResults(
@@ -2297,7 +2368,7 @@ function runMigrations(saved) {
         )
       )
     )
-  )))))));
+  ))))))));
 }
 
 const APP_STATE_TABLE = "app_state";
