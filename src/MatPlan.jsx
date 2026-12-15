@@ -160,6 +160,9 @@ const CSS = `
 }
 .prow-grid { display: grid; grid-template-columns: 120px 1.1fr 1.3fr 80px; gap: 12px; align-items: start; }
 .prow-dur { text-align: right; white-space: nowrap; }
+.fixbtn { padding: 2px 6px; margin-left: 6px; vertical-align: middle; opacity: .45; }
+.prow:hover .fixbtn, .fixbtn:focus-visible { opacity: 1; }
+.fixbtn svg { width: 12px; height: 12px; }
 .prow-dur .inp { width: 52px; text-align: right; display: inline-block; }
 @media (max-width: 760px) {
   .pflow-head-row { display: none; }
@@ -252,6 +255,13 @@ const CSS = `
 
 .mp table { width: 100%; border-collapse: collapse; font-size: 15px; }
 .mp th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 700; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.mp th.sortable { padding: 0; }
+.mp th.sortable > button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 16px; cursor: pointer; user-select: none; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
+.mp th.sortable > button:hover { color: var(--text); }
+.mp th.sortable > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mp th.sortable .sort-ind { font-size: 10px; opacity: .35; }
+.mp th.sortable.sorted { color: var(--text); }
+.mp th.sortable.sorted .sort-ind { opacity: 1; color: var(--accent); }
 .mp td { padding: 8px 16px; }
 .mp tbody tr:hover { background: rgba(255,255,255,.03); }
 
@@ -366,6 +376,8 @@ const CSS = `
 .rte-btn.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .rte-content { min-height: 30px; padding: .35rem .6rem; font-size: .875rem; color: var(--text); outline: none; }
 .rte-content ul, .rte-readonly ul { list-style: disc; margin: 4px 0; padding-left: 20px; }
+.rich ul, .rich ol { list-style: disc; margin: 4px 0; padding-left: 20px; }
+.rich p, .rich div { margin: 0; }
 .rte-readonly { padding: .5rem .6rem; background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; }
 
 /*
@@ -1255,6 +1267,9 @@ function maxYear(years) {
   return parsed.length ? Math.max(...parsed) : 0;
 }
 
+// Case-insensitive, number-aware A–Z ("Tilt 2" before "Tilt 10").
+const alphaCompare = (a, b) => String(a).localeCompare(String(b), undefined, { sensitivity: "base", numeric: true });
+
 // Ordered (listed) values sort by their stored index; everything else falls back to
 // alphabetical and is appended after — "A-Z by default, manual override when needed".
 function sortByCustomOrder(values, orderList) {
@@ -1287,12 +1302,60 @@ function escapeHtml(text) {
     .replace(/>/g, "&gt;");
 }
 
+/* ---- Rich text for Playbook fields (Why, Common Errors, cues) ----
+ * Stored as the same small HTML the practice-plan Teaching Cues editor
+ * produces. Older entries are plain text, so everything that reads these
+ * fields accepts either. */
+const isHtml = (s) => /<\/?(b|i|u|strong|em|ul|ol|li|br|p|div|span)\b[^>]*>/i.test(String(s || ""));
+const RICH_ALLOWED = new Set(["B", "I", "U", "STRONG", "EM", "UL", "OL", "LI", "BR", "P", "DIV"]);
+/** Keeps only the formatting tags the editor makes; drops every attribute. */
+function sanitizeRich(html) {
+  if (typeof DOMParser === "undefined") return escapeHtml(stripHtml(html));
+  const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html");
+  const clean = (node) => {
+    let out = "";
+    for (const ch of node.childNodes) {
+      if (ch.nodeType === 3) out += escapeHtml(ch.textContent);
+      else if (ch.nodeType === 1) {
+        const inner = clean(ch);
+        const tag = ch.tagName;
+        if (tag === "BR") out += "<br>";
+        else if (RICH_ALLOWED.has(tag)) out += `<${tag.toLowerCase()}>${inner}</${tag.toLowerCase()}>`;
+        else out += inner;
+      }
+    }
+    return out;
+  };
+  return clean(doc.body.firstChild);
+}
+/** Plain text (older entries) or editor HTML → safe HTML for display/editing. */
+function toRichHtml(v) {
+  if (!v) return "";
+  return isHtml(v) ? sanitizeRich(v) : escapeHtml(v).replace(/\n/g, "<br>");
+}
+const isBlankRich = (v) => stripHtml(v).trim() === "";
+/** Editor HTML → stored value: null when empty, so "Why"/"Common Errors" headings stay hidden. */
+const richOrNull = (v) => (isBlankRich(v) ? null : (isHtml(v) ? sanitizeRich(v) : String(v).trim()));
+/** A bulleted editor value → one cue per bullet (or per line when not bulleted). */
+function richToCueList(html) {
+  if (!html) return [];
+  if (typeof DOMParser !== "undefined" && /<li\b/i.test(html)) {
+    const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+    return [...doc.querySelectorAll("li")].map((li) => sanitizeRich(li.innerHTML).replace(/(<br>)+$/, "")).filter((c) => !isBlankRich(c));
+  }
+  return String(html).split(/<br\s*\/?>|<\/div>|<\/p>|\n/i).map((c) => sanitizeRich(c)).filter((c) => !isBlankRich(c));
+}
+/** Read-only rendering of a Playbook rich-text value. */
+function RichText({ value, className = "xs", style }) {
+  return <div className={`${className} rich`} style={style} dangerouslySetInnerHTML={{ __html: toRichHtml(value) }} />;
+}
+
 /** A playbook item's cues as the bullet-list HTML a Teaching Cues field
  * (RichTextEditor) actually renders — matching the <ul><li> that field's
  * own "Bullet list" button produces, instead of one pipe-separated line. */
 function cuesToHtml(cues) {
   if (!cues || cues.length === 0) return "";
-  return `<ul>${cues.map((c) => `<li>${escapeHtml(c.text)}</li>`).join("")}</ul>`;
+  return `<ul>${cues.map((c) => `<li>${toRichHtml(c.text)}</li>`).join("")}</ul>`;
 }
 
 /** Shared by resolveAdHocToPlaybook and resolveAllAdHocToPlaybook: finds an
@@ -2385,27 +2448,67 @@ const DOCUMENTS_BUCKET = "documents";
  * shape and the same in-memory state tree.
  */
 function usePersistentState() {
-  const [state, setState] = useState(null);
+  const [state, setStateRaw] = useState(null);
   const [loaded, setLoaded] = useState(false);
-  const dirty = useRef(false);
-  // Every local edit stamps the state it produces with a monotonic `_rev`
-  // (see update() below) and a realtime echo is only applied if its own
-  // `_rev` is at least as new as the highest one we've produced or already
-  // applied. This guards against out-of-order delivery, not just an edit
-  // still "in flight": Realtime's WebSocket push and our own upsert()'s
-  // REST response race independently, so an older save's echo can easily
-  // arrive *after* a newer save's — a plain "is anything pending" flag
-  // (what this used to be) can't tell old from new once two saves overlap,
-  // and briefly applying the older one is exactly what looked like a
-  // just-added row flashing off before the correct data reasserted itself.
-  // Comparing the payload's own `_rev` instead makes the check correct
-  // regardless of arrival order.
+  // stateRef always holds the newest state synchronously, so the save loop
+  // and the edit queue below never disagree about what's been applied.
+  const stateRef = useRef(null);
+  const setState = (next) => { stateRef.current = next; setStateRaw(next); };
+  const dirty = useRef(false); // localStorage mode only
+  // Every state carries a monotonic `_rev`. lastRev is the highest one seen
+  // anywhere (used to mint new ones); baseRev is the rev of the newest
+  // *server-confirmed* state our local copy is built on.
   const lastRev = useRef(0);
+  const baseRev = useRef(0);
+  // Local edits (the update() functions themselves) not yet confirmed saved.
+  // The whole app state is saved as one row, so a copy that fell behind —
+  // another tab, a phone, a laptop that slept and missed Realtime pushes —
+  // used to upsert its stale snapshot and silently undo everyone else's
+  // newer changes (e.g. Playbook items re-filed out of "Uncategorized"
+  // snapping back). Instead, whenever the server turns out to be newer
+  // than our base, we take the server's state and replay just our own
+  // pending edits on top of it.
+  const pending = useRef([]);
+  // Revs of saves this client sent, so their Realtime echoes aren't
+  // mistaken for someone else's edit (and replayed onto twice).
+  const ownRevs = useRef(new Set());
+  const saving = useRef(false);
   const { user } = useAuth();
+  const userRef = useRef(user);
+  userRef.current = user;
   const nextRev = () => {
     const rev = Math.max(Date.now(), lastRev.current + 1);
     lastRev.current = rev;
     return rev;
+  };
+  const seeRev = (rev) => { if (rev > lastRev.current) lastRev.current = rev; };
+
+  const replay = (base, fns) => {
+    let s = base;
+    for (const fn of fns) {
+      try { s = fn(s); } catch (err) { console.error("Skipped an edit that no longer applies:", err); }
+    }
+    return s;
+  };
+
+  /** Adopts a server state newer than our base, keeping our unsaved edits. */
+  const adoptServer = (incoming) => {
+    const incomingRev = (incoming && incoming._rev) || 0;
+    seeRev(incomingRev);
+    if (ownRevs.current.has(incomingRev)) {
+      if (incomingRev > baseRev.current) baseRev.current = incomingRev;
+      return;
+    }
+    if (incomingRev <= baseRev.current) return; // old, duplicate, or out of order
+    baseRev.current = incomingRev;
+    if (pending.current.length === 0) setState(incoming);
+    else setState({ ...replay(incoming, pending.current), _rev: nextRev() });
+  };
+
+  const fetchServer = async () => {
+    const { data, error } = await supabase.from(APP_STATE_TABLE).select("data").eq("id", APP_STATE_ROW_ID).maybeSingle();
+    if (error) throw error;
+    return data ? data.data : null;
   };
 
   useEffect(() => {
@@ -2440,32 +2543,33 @@ function usePersistentState() {
     }
 
     (async () => {
-      const { data, error } = await supabase
-        .from(APP_STATE_TABLE)
-        .select("data")
-        .eq("id", APP_STATE_ROW_ID)
-        .maybeSingle();
-      if (cancelled) return;
-      if (error) {
+      let next;
+      try {
+        next = await fetchServer();
+      } catch (error) {
+        if (cancelled) return;
         console.error("Failed to load shared state:", error);
         setState(seedState());
         setLoaded(true);
         return;
       }
-      let next = data ? data.data : null;
+      if (cancelled) return;
       if (!next || !next.syllabus) {
-        next = seedState();
+        next = { ...seedState(), _rev: nextRev() };
+        ownRevs.current.add(next._rev);
+        baseRev.current = next._rev;
         await supabase
           .from(APP_STATE_TABLE)
           .upsert({ id: APP_STATE_ROW_ID, data: next, updated_by: user?.email || null });
       } else {
+        baseRev.current = next._rev || 0;
+        seeRev(baseRev.current);
         const before = next;
         next = runMigrations(next);
-        // See the matching comment in the localStorage branch above — a
-        // migration that creates new persistent records (ids and all) must
-        // be saved right away, not left for the next real edit to flush.
+        // A migration that creates new persistent records (ids and all)
+        // must be saved right away, not left for the next real edit.
         if (next !== before) {
-          dirty.current = true;
+          pending.current.push(runMigrations);
           next = { ...next, _rev: nextRev() };
         }
       }
@@ -2474,6 +2578,21 @@ function usePersistentState() {
       setLoaded(true);
     })();
 
+    // Catch up whenever this copy might have missed Realtime pushes: on
+    // (re)subscribing after a dropped connection, and when the tab or app
+    // comes back to the foreground after sleeping.
+    const catchUp = async () => {
+      if (cancelled || !stateRef.current) return;
+      try {
+        const server = await fetchServer();
+        if (!cancelled && server) adoptServer(server);
+      } catch (err) { /* offline — the next save re-checks */ }
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") catchUp(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", catchUp);
+    window.addEventListener("online", catchUp);
+
     const channel = supabase
       .channel("app_state_changes")
       .on(
@@ -2481,48 +2600,76 @@ function usePersistentState() {
         { event: "UPDATE", schema: "public", table: APP_STATE_TABLE, filter: `id=eq.${APP_STATE_ROW_ID}` },
         (payload) => {
           const incoming = payload.new && payload.new.data;
-          if (!incoming) return;
-          // Drop anything older than the newest revision we've produced or
-          // already applied — an echo of our own save, a duplicate, or a
-          // stale delivery that lost the race with a newer one. Only a
-          // payload at least that new (our own latest save landing, or a
-          // genuinely newer edit from another coach) gets applied.
-          const incomingRev = incoming._rev || 0;
-          if (incomingRev < lastRev.current) return;
-          lastRev.current = incomingRev;
-          setState(incoming);
+          if (incoming) adoptServer(incoming);
         }
       )
-      .subscribe();
+      .subscribe((status) => { if (status === "SUBSCRIBED") catchUp(); });
 
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", catchUp);
+      window.removeEventListener("online", catchUp);
       supabase.removeChannel(channel);
     };
   }, []);
 
+  /** Saves pending edits, first rebasing them onto the server if it moved on. */
+  const flush = React.useCallback(async () => {
+    if (saving.current || pending.current.length === 0) return;
+    saving.current = true;
+    try {
+      let server = null;
+      try { server = await fetchServer(); } catch (err) { /* fall through and try the save anyway */ }
+      if (server) {
+        const serverRev = server._rev || 0;
+        seeRev(serverRev);
+        if (serverRev > baseRev.current && !ownRevs.current.has(serverRev)) {
+          baseRev.current = serverRev;
+          setState({ ...replay(server, pending.current), _rev: nextRev() });
+        }
+      }
+      const n = pending.current.length;
+      const toSave = stateRef.current;
+      ownRevs.current.add(toSave._rev);
+      const { error } = await supabase
+        .from(APP_STATE_TABLE)
+        .upsert({ id: APP_STATE_ROW_ID, data: toSave, updated_at: new Date().toISOString(), updated_by: userRef.current?.email || null });
+      if (error) {
+        console.error("Failed to save shared state:", error);
+      } else {
+        if (toSave._rev > baseRev.current) baseRev.current = toSave._rev;
+        pending.current.splice(0, n);
+      }
+    } finally {
+      saving.current = false;
+    }
+    // Edits made while that save was in flight go out next.
+    if (pending.current.length) setTimeout(() => flush(), 350);
+  }, []);
+
   useEffect(() => {
-    if (!loaded || !state || !dirty.current) return;
-    const t = setTimeout(async () => {
-      if (!supabaseEnabled) {
+    if (!loaded || !state) return;
+    if (!supabaseEnabled) {
+      if (!dirty.current) return;
+      const t = setTimeout(() => {
         try {
           const p = window.storage.set(STORAGE_KEY, JSON.stringify(state));
           if (p && p.catch) p.catch(() => {});
         } catch (err) { /* storage unavailable — session-only */ }
-        return;
-      }
-      const { error } = await supabase
-        .from(APP_STATE_TABLE)
-        .upsert({ id: APP_STATE_ROW_ID, data: state, updated_at: new Date().toISOString(), updated_by: user?.email || null });
-      if (error) console.error("Failed to save shared state:", error);
-    }, 350);
+      }, 350);
+      return () => clearTimeout(t);
+    }
+    if (pending.current.length === 0) return;
+    const t = setTimeout(() => flush(), 350);
     return () => clearTimeout(t);
-  }, [state, loaded]);
+  }, [state, loaded, flush]);
 
   const update = React.useCallback((fn) => {
     dirty.current = true;
-    const rev = nextRev();
-    setState((s) => ({ ...fn(s), _rev: rev }));
+    if (supabaseEnabled) pending.current.push(fn);
+    const cur = stateRef.current;
+    setState({ ...fn(cur), _rev: nextRev() });
   }, []);
 
   return { state, update, loaded };
@@ -2613,11 +2760,11 @@ function makeApi(update) {
             structure: input.structure || null,
             name: input.name.trim(),
             order: nextOrder(s.syllabus),
-            why: input.why.trim() || null,
-            commonErrors: input.commonErrors.trim() || null,
+            why: richOrNull(input.why),
+            commonErrors: richOrNull(input.commonErrors),
             cues: input.cues
-              .map((c) => c.trim())
-              .filter(Boolean)
+              .map((c) => (isHtml(c) ? c : c.trim()))
+              .filter((c) => !isBlankRich(c))
               .map((text, i) => ({ id: uid(), order: i, text })),
           },
         ],
@@ -2630,8 +2777,8 @@ function makeApi(update) {
         position: input.position.trim(),
         structure: input.structure || null,
         name: input.name.trim(),
-        why: input.why.trim() || null,
-        commonErrors: input.commonErrors.trim() || null,
+        why: richOrNull(input.why),
+        commonErrors: richOrNull(input.commonErrors),
       });
     },
     deleteItem(id) {
@@ -2640,7 +2787,14 @@ function makeApi(update) {
         syllabus: s.syllabus.filter((x) => x.id !== id),
         practices: s.practices.map((p) => ({
           ...p,
-          rows: p.rows.map((r) => (r.syllabusItemId === id ? { ...r, syllabusItemId: null } : r)),
+          // Keep the deleted item's name on the row as an ad-hoc label —
+          // linking clears adHocLabel, so without this the row would go
+          // "(untitled)" and silently drop out of the Skills Tracker.
+          rows: p.rows.map((r) => {
+            if (r.syllabusItemId !== id) return r;
+            const gone = s.syllabus.find((x) => x.id === id);
+            return { ...r, syllabusItemId: null, adHocLabel: r.adHocLabel || (gone ? gone.name : "") };
+          }),
         })),
       }));
     },
@@ -4986,15 +5140,34 @@ function SkillsTrackerPage() {
   const positionOrder = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
   const positionRank = new Map(positionOrder.map((p, i) => [p, i]));
 
+  const byName = useMemo(() => {
+    const m = new Map();
+    for (const i of state.syllabus) {
+      const k = i.name.trim().toLowerCase();
+      if (!m.has(k)) m.set(k, i);
+    }
+    return m;
+  }, [state.syllabus]);
+
   const rows = useMemo(() => {
     const byItem = new Map();
+    const today = todayStr();
     for (const p of state.practices) {
       if (p.teamId !== teamId || seasonKey(p.date) !== season) continue;
+      // Only practices that have happened (or are today) — a future plan
+      // hasn't taught anything yet.
+      if (p.date > today) continue;
       for (const r of p.rows) {
         const bucket = TRACKER_BUCKET_BY_CATEGORY[r.category];
         if (!bucket) continue;
-        const item = r.syllabusItemId ? byId.get(r.syllabusItemId) : null;
-        const name = item ? item.name : (r.adHocLabel || "").trim();
+        // A row marked Skipped (and not also Done/Modified/Added) didn't happen.
+        const outs = r.outcomes || [];
+        if (outs.includes("SKIPPED") && !outs.some((o) => o === "DONE" || o === "MODIFIED" || o === "ADDED")) continue;
+        // An old unlinked row whose typed name matches a Playbook item counts
+        // toward that item, so it isn't listed twice.
+        const label = (r.adHocLabel || "").trim();
+        const item = r.syllabusItemId ? byId.get(r.syllabusItemId) : (label ? byName.get(label.toLowerCase()) || null : null);
+        const name = item ? item.name : label;
         if (!name) continue;
         const key = item ? `id:${item.id}` : `adhoc:${name.toLowerCase()}`;
         if (!byItem.has(key)) {
@@ -5012,13 +5185,51 @@ function SkillsTrackerPage() {
         const pr = (positionRank.get(a.position) ?? 999) - (positionRank.get(b.position) ?? 999);
         return pr !== 0 ? pr : a.name.localeCompare(b.name);
       });
-  }, [state.practices, teamId, season, byId, positionRank]);
+  }, [state.practices, teamId, season, byId, byName, positionRank]);
+
+  // Column sorting. Default (Category ↑) matches the built-in order above.
+  // Date columns sort by the earliest date in that column; rows with no date
+  // ("—") always sink to the bottom regardless of direction.
+  const [sort, setSort] = useState({ key: "position", dir: "asc" });
+  const sortedRows = useMemo(() => {
+    const mul = sort.dir === "asc" ? 1 : -1;
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    return [...rows].sort((a, b) => {
+      let c = 0;
+      if (sort.key === "name") c = byName(a, b);
+      else if (sort.key === "position") {
+        c = (positionRank.get(a.position) ?? 999) - (positionRank.get(b.position) ?? 999);
+        if (c === 0) return byName(a, b);
+      } else {
+        const da = a[sort.key][0], db = b[sort.key][0];
+        if (!da && !db) return byName(a, b);
+        if (!da) return 1;
+        if (!db) return -1;
+        c = da < db ? -1 : da > db ? 1 : 0;
+        if (c === 0) return byName(a, b);
+      }
+      return c * mul;
+    });
+  }, [rows, sort, positionRank]);
+  const toggleSort = (key) =>
+    setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+  const sortTh = (k, children) => {
+    const on = sort.key === k;
+    return (
+      <th className={`sortable${on ? " sorted" : ""}`} aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+        <button type="button" onClick={() => toggleSort(k)}>
+          {children}
+          <span className="sort-ind" aria-hidden="true">{on ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+        </button>
+      </th>
+    );
+  };
 
   const fmtCell = (dates) => (dates.length ? dates.map(fmtTrackerDate).join(", ") : "—");
 
   function exportCsv() {
     const out = [["Skill / Drill", "Category", "Taught", "Reviewed", "Drilled"]];
-    for (const r of rows) out.push([r.name, r.position, fmtCell(r.taught), fmtCell(r.reviewed), fmtCell(r.drilled)]);
+    for (const r of sortedRows) out.push([r.name, r.position, fmtCell(r.taught), fmtCell(r.reviewed), fmtCell(r.drilled)]);
     download(`skills-tracker-${(teamName(teamId) || "team").replace(/\s+/g, "-")}-${seasonLabel(season)}.csv`, toCsv(out));
   }
 
@@ -5037,17 +5248,23 @@ function SkillsTrackerPage() {
           </div>
         </div>
         <p className="muted xs" style={{ padding: "8px 16px 12px" }}>
-          Every skill/drill {teamName(teamId) || "this team"} has been taught, reviewed, or drilled in Season {seasonLabel(season)}, and every date it happened.
+          Every skill/drill {teamName(teamId) || "this team"} has been taught, reviewed, or drilled in Season {seasonLabel(season)}, and every date it happened. Future practices and rows marked Skipped aren't counted.
         </p>
       </div>
 
       <div className="card" style={{ overflowX: "auto" }}>
         <table>
           <thead>
-            <tr><th>Skill / Drill</th><th>Category</th><th>Taught</th><th>Reviewed</th><th>Drilled</th></tr>
+            <tr>
+              {sortTh("name", "Skill / Drill")}
+              {sortTh("position", "Category")}
+              {sortTh("taught", "Taught")}
+              {sortTh("reviewed", "Reviewed")}
+              {sortTh("drilled", "Drilled")}
+            </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {sortedRows.map((r) => (
               <tr key={(r.position || "") + "|" + r.name}>
                 <td className="sb">{r.name}</td>
                 <td className="muted xs">{r.position}</td>
@@ -5066,7 +5283,7 @@ function SkillsTrackerPage() {
   );
 }
 
-function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
+function RichTextEditor({ value, onChange, onBlur, autoBullet, noList, autoFocus }) {
   const ref = useRef(null);
   const lastValue = useRef(null);
   const [active, setActive] = useState({});
@@ -5147,8 +5364,12 @@ function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
     { cmd: "bold", label: "B", title: "Bold" },
     { cmd: "italic", label: "I", title: "Italic" },
     { cmd: "underline", label: "U", title: "Underline" },
-    { cmd: "insertUnorderedList", label: "•", title: "Bullet list" },
+    ...(noList ? [] : [{ cmd: "insertUnorderedList", label: "•", title: "Bullet list" }]),
   ];
+
+  useEffect(() => {
+    if (autoFocus && ref.current) ref.current.focus();
+  }, []);
 
   return (
     <div className="rte">
@@ -5199,7 +5420,7 @@ function RichTextEditor({ value, onChange, onBlur, autoBullet }) {
  * an ad-hoc, not-in-the-playbook skill, exactly as a plain text field
  * always has — there's no separate "add from playbook" step anymore.
  */
-function SkillConceptField({ value, options, onChangeText, onPick, onBlur }) {
+function SkillConceptField({ value, options, onChangeText, onPick, onBlur, autoFocus, onKeyDown }) {
   const [open, setOpen] = useState(false);
 
   const filtered = useMemo(() => {
@@ -5225,6 +5446,8 @@ function SkillConceptField({ value, options, onChangeText, onPick, onBlur }) {
         onChange={(e) => { onChangeText(e.target.value); setOpen(true); }}
         onFocus={() => setOpen(true)}
         onBlur={() => { setOpen(false); onBlur(); }}
+        autoFocus={autoFocus}
+        onKeyDown={onKeyDown}
       />
       {/* Same print-pipeline quirk as the category <select> below — a live
           <input>'s text prints in native widget blue regardless of CSS. */}
@@ -5484,7 +5707,7 @@ function PracticeEditor({ practiceId }) {
         r.durationMin,
         item ? item.name : r.adHocLabel || "",
         item ? [item.position, item.situation].filter(Boolean).join(" > ") : "",
-        item ? item.cues.map((c) => c.text).join(" | ") : "",
+        item ? item.cues.map((c) => stripHtml(c.text)).join(" | ") : "",
         stripHtml(r.teachingCues),
         (r.outcomes || []).map((o) => OUTCOME_LABEL[o]).join(" | "),
       ]);
@@ -5703,6 +5926,33 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
     setAdHocLabel("");
   }
 
+  // "Fix" mode: corrects which skill/concept a row points at — works on
+  // locked (reconciled) practices too, since it's a naming correction rather
+  // than a change to the plan. Picking from the dropdown relinks the row;
+  // typing a new name links to (or creates) a Playbook item of that name,
+  // the same way a typed label does while building a plan. Enter saves,
+  // Escape cancels.
+  const currentName = item ? item.name : (row.adHocLabel || "");
+  const [fixing, setFixing] = useState(false);
+  const [fixLabel, setFixLabel] = useState("");
+  const fixCancelled = useRef(false);
+
+  function startFix() {
+    fixCancelled.current = false;
+    setFixLabel(currentName);
+    setFixing(true);
+  }
+  function commitFix() {
+    setFixing(false);
+    if (fixCancelled.current) return;
+    const label = fixLabel.trim();
+    if (!label || label === currentName.trim()) return;
+    api.resolveAdHocToPlaybook(practiceId, row.id, {
+      category: row.category, durationMin: row.durationMin, outcomes: row.outcomes,
+      label, teachingCues: row.teachingCues || "",
+    });
+  }
+
   function toggleOutcome(o) {
     const current = row.outcomes || [];
     const next = current.includes(o) ? current.filter((x) => x !== o) : [...current, o];
@@ -5731,9 +5981,32 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
         )}
 
         <div>
-          {item ? (
+          {fixing ? (
+            <div className="no-print">
+              <SkillConceptField
+                value={fixLabel}
+                options={leafOptions}
+                onChangeText={setFixLabel}
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                  if (e.key === "Escape") { fixCancelled.current = true; e.currentTarget.blur(); }
+                }}
+                onPick={(id) => {
+                  fixCancelled.current = true; // the pick is the save; skip the blur's typed-name save
+                  if (!item || item.id !== id) api.setRowSyllabusItem(practiceId, row.id, id);
+                  setFixing(false);
+                }}
+                onBlur={commitFix}
+              />
+              <span className="muted tiny" style={{ display: "block", marginTop: 2 }}>
+                Pick a Playbook skill or type a name · Enter to save · Esc to cancel
+              </span>
+            </div>
+          ) : item ? (
             <>
               <span className="sb prow-name">{item.name}</span>
+              <button type="button" className="btn btn-ghost btn-sm iconbtn no-print fixbtn" title="Change skill / concept" aria-label="Change skill / concept" onClick={startFix}><PencilIcon /></button>
               <span className="muted tiny no-print" style={{ display: "block" }}>
                 {[item.position, item.situation].filter(Boolean).join(" › ")}
               </span>
@@ -5767,7 +6040,10 @@ function RowItem({ practiceId, row, item, editable, isFirst, isLast, leafOptions
               )}
             </>
           ) : (
-            <span className="sb prow-name">{adHocLabel || "(untitled)"}</span>
+            <>
+              <span className="sb prow-name">{adHocLabel || "(untitled)"}</span>
+              <button type="button" className="btn btn-ghost btn-sm iconbtn no-print fixbtn" title="Change skill / concept" aria-label="Change skill / concept" onClick={startFix}><PencilIcon /></button>
+            </>
           )}
         </div>
 
@@ -6550,11 +6826,11 @@ function SyllabusPage() {
   const [jumpItemId, setJumpItemId] = useState(null);
 
   const order = state.categoryOrder;
-  const positionOptions = sortByCustomOrder([...new Set(state.syllabus.map((i) => i.position))], order.POSITION);
-  const situationOptions = sortByCustomOrder(
-    [...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))],
-    order.SITUATION
-  );
+  // The Playbook drill-down (and its filters) is always A–Z — Positions,
+  // Situations, and Concepts/Skills alike — regardless of the custom order
+  // set in Organize Categories (which still drives other screens).
+  const positionOptions = [...new Set(state.syllabus.map((i) => i.position))].sort(alphaCompare);
+  const situationOptions = [...new Set(state.syllabus.map((i) => i.situation).filter(Boolean))].sort(alphaCompare);
   const structureOptions = sortByCustomOrder([...CATEGORIES], order.STRUCTURE);
 
   const items = state.syllabus
@@ -6588,7 +6864,7 @@ function SyllabusPage() {
     for (const i of [...state.syllabus].sort((a, b) => a.order - b.order)) {
       rows.push([
         i.structure || "", i.position, i.situation || "", i.name,
-        i.cues.map((c) => c.text).join(" | "), i.why || "", i.commonErrors || "",
+        i.cues.map((c) => stripHtml(c.text)).join(" | "), stripHtml(i.why), stripHtml(i.commonErrors),
       ]);
     }
     download("syllabus.csv", toCsv(rows));
@@ -6707,20 +6983,18 @@ function SyllabusFlyout({ items, positionOrder, situationOrder, hasFilters, onCl
   const allPositions = useMemo(() => [...new Set(state.syllabus.map((i) => i.position))].sort(), [state.syllabus]);
 
   const level1Values = useMemo(() => {
-    const set = new Set(items.map(positionOf));
-    return positionOrder.filter((v) => set.has(v));
-  }, [items, positionOrder]);
+    return [...new Set(items.map(positionOf))].sort(alphaCompare);
+  }, [items]);
 
   const level2Values = useMemo(() => {
     if (!sel1) return [];
     const set = new Set(items.filter((i) => positionOf(i) === sel1).map(situationOf));
-    const ordered = situationOrder.filter((v) => set.has(v));
-    return set.has(GENERAL) ? [...ordered, GENERAL] : ordered;
-  }, [items, situationOrder, sel1]);
+    return [...set].sort(alphaCompare);
+  }, [items, sel1]);
 
   const itemsInBranch = useMemo(() => {
     if (!sel1 || !sel2) return [];
-    return items.filter((i) => positionOf(i) === sel1 && situationOf(i) === sel2).sort((a, b) => a.name.localeCompare(b.name));
+    return items.filter((i) => positionOf(i) === sel1 && situationOf(i) === sel2).sort((a, b) => alphaCompare(a.name, b.name));
   }, [items, sel1, sel2]);
 
   const selectedItem = state.syllabus.find((i) => i.id === selItemId) || null;
@@ -6837,13 +7111,10 @@ function NewItemForm({ defaultSituation, defaultPosition, situations, positions,
   const [why, setWhy] = useState("");
   const [commonErrors, setCommonErrors] = useState("");
   const [cuesText, setCuesText] = useState("");
-  const whyRef = useAutoGrow(why);
-  const commonErrorsRef = useAutoGrow(commonErrors);
-  const cuesTextRef = useAutoGrow(cuesText);
 
   function submit() {
     if (!position.trim() || !name.trim()) return;
-    const id = api.createItem({ situation, position, structure, name, why, commonErrors, cues: cuesText.split("\n") });
+    const id = api.createItem({ situation, position, structure, name, why, commonErrors, cues: richToCueList(cuesText) });
     onCreated(id, situation.trim(), position.trim());
   }
 
@@ -6861,11 +7132,11 @@ function NewItemForm({ defaultSituation, defaultPosition, situations, positions,
         </Field>
         <StructureSelect value={structure} onChange={setStructure} />
         <Field label="Name"><input className="inp" placeholder="Concept / skill name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-        <Field label="Cues / Progression (one per line)">
-          <textarea ref={cuesTextRef} className="inp" style={{ minHeight: 70 }} value={cuesText} onChange={(e) => setCuesText(e.target.value)} />
+        <Field label="Cues / Progression (one bullet per cue)">
+          <RichTextEditor value={cuesText} onChange={setCuesText} autoBullet />
         </Field>
-        <Field label="Why"><textarea ref={whyRef} className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
-        <Field label="Common Errors"><textarea ref={commonErrorsRef} className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
+        <Field label="Why"><RichTextEditor value={why} onChange={setWhy} /></Field>
+        <Field label="Common Errors"><RichTextEditor value={commonErrors} onChange={setCommonErrors} /></Field>
         <div className="row gap2">
           <button className="btn btn-g btn-sm" disabled={!position.trim() || !name.trim()} onClick={submit}>Create</button>
           <button className="btn btn-ghost btn-sm" onClick={onCancel}>Cancel</button>
@@ -6881,10 +7152,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
   const [position, setPosition] = useState(item.position);
   const [structure, setStructure] = useState(item.structure || "");
   const [name, setName] = useState(item.name);
-  const [why, setWhy] = useState(item.why || "");
-  const [commonErrors, setCommonErrors] = useState(item.commonErrors || "");
-  const whyRef = useAutoGrow(why);
-  const commonErrorsRef = useAutoGrow(commonErrors);
+  const [why, setWhy] = useState(toRichHtml(item.why));
+  const [commonErrors, setCommonErrors] = useState(toRichHtml(item.commonErrors));
   const [addingCue, setAddingCue] = useState(false);
   const [cueDraft, setCueDraft] = useState("");
 
@@ -6901,8 +7170,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
   }
 
   function submitCue() {
-    if (!cueDraft.trim()) return;
-    api.addCue(item.id, cueDraft.trim());
+    if (isBlankRich(cueDraft)) return;
+    api.addCue(item.id, sanitizeRich(cueDraft));
     setCueDraft("");
     setAddingCue(false);
   }
@@ -6922,8 +7191,8 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
           </Field>
           <StructureSelect value={structure} onChange={setStructure} />
           <Field label="Name"><input className="inp" placeholder="Concept / skill name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Why"><textarea ref={whyRef} className="inp" value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
-          <Field label="Common Errors"><textarea ref={commonErrorsRef} className="inp" value={commonErrors} onChange={(e) => setCommonErrors(e.target.value)} /></Field>
+          <Field label="Why"><RichTextEditor value={why} onChange={setWhy} /></Field>
+          <Field label="Common Errors"><RichTextEditor value={commonErrors} onChange={setCommonErrors} /></Field>
           <div className="row gap2">
             <button className="btn btn-g btn-sm" onClick={save}>Save</button>
             <button className="btn btn-ghost btn-sm" onClick={onCancelEdit}>Cancel</button>
@@ -6958,31 +7227,25 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
       {!addingCue ? (
         <button className="btn btn-ghost btn-sm" onClick={() => setAddingCue(true)}>+ Cue</button>
       ) : (
-        <div className="row gap2 wrapf" style={{ marginBottom: 8 }}>
-          <input
-            className="inp"
-            style={{ maxWidth: 220 }}
-            placeholder="Coaching cue text"
-            value={cueDraft}
-            onChange={(e) => setCueDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submitCue()}
-            autoFocus
-          />
-          <button className="btn btn-g btn-sm" onClick={submitCue}>Add</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setAddingCue(false)}>Cancel</button>
+        <div className="grid" style={{ gap: 6, marginBottom: 8 }}>
+          <RichTextEditor value={cueDraft} onChange={setCueDraft} noList autoFocus />
+          <div className="row gap2">
+            <button className="btn btn-g btn-sm" onClick={submitCue}>Add</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setCueDraft(""); setAddingCue(false); }}>Cancel</button>
+          </div>
         </div>
       )}
 
       {item.why && (
         <>
           <div className="seclbl" style={{ marginTop: 10, marginBottom: 4 }}>Why</div>
-          <p className="xs">{item.why}</p>
+          <RichText value={item.why} />
         </>
       )}
       {item.commonErrors && (
         <>
           <div className="seclbl" style={{ marginTop: 10, marginBottom: 4 }}>Common Errors</div>
-          <p className="xs">{item.commonErrors}</p>
+          <RichText value={item.commonErrors} />
         </>
       )}
     </div>
@@ -6992,7 +7255,7 @@ function ItemDetail({ item, editing, situations, positions, onEdit, onCancelEdit
 function CueRow({ itemId, cue }) {
   const { api } = useApp();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(cue.text);
+  const [draft, setDraft] = useState(toRichHtml(cue.text));
 
   return (
     <li className="row gap2 wrapf" style={{ padding: "2px 0" }}>
@@ -7004,26 +7267,28 @@ function CueRow({ itemId, cue }) {
               check, so a long cue got bumped to its own line below an orphaned
               bullet, with Edit pushed below that. A 0 basis with grow: 1 makes it
               fill the line instead and wrap its text in place. */}
-          <span className="xs" style={{ flex: "1 1 0%", minWidth: 0 }}>{cue.text}</span>
+          <RichText value={cue.text} style={{ flex: "1 1 0%", minWidth: 0 }} />
           <button className="btn btn-ghost btn-sm" onClick={() => setEditing(true)}>Edit</button>
         </>
       ) : (
         <>
-          <input className="inp" style={{ maxWidth: 200 }} placeholder="Coaching cue" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <div style={{ flex: "1 1 100%", minWidth: 0 }}>
+            <RichTextEditor value={draft} onChange={setDraft} noList autoFocus />
+          </div>
           <button
             className="btn btn-g btn-sm"
             onClick={() => {
               // Saving it blank would leave a bulleted row with no text and no
               // way to tell what it was — clearing it and saving reads as "get
               // rid of this," so treat it as a delete instead.
-              if (draft.trim()) api.updateCue(itemId, cue.id, draft.trim());
+              if (!isBlankRich(draft)) api.updateCue(itemId, cue.id, sanitizeRich(draft));
               else api.deleteCue(itemId, cue.id);
               setEditing(false);
             }}
           >
             Save
           </button>
-          <button className="btn btn-ghost btn-sm" onClick={() => { setDraft(cue.text); setEditing(false); }}>Cancel</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => { setDraft(toRichHtml(cue.text)); setEditing(false); }}>Cancel</button>
           <button className="btn btn-ghost btn-sm iconbtn" onClick={() => api.deleteCue(itemId, cue.id)}>Delete</button>
         </>
       )}
